@@ -98,10 +98,22 @@ import { writeSync } from 'fs'
 import { format } from 'util'
 import { editCompletionRequestType } from '../protocol/editCompletions'
 import { createCheckedFileOperations } from './util/standalone/checkedFileOperations'
+import { URI } from 'vscode-uri'
 
 // Honor shared aws config file
 if (checkAWSConfigFile()) {
     process.env.AWS_SDK_LOAD_CONFIG = '1'
+}
+
+// The decoded path of a URI, as servers read it with vscode-uri, without dot segments.
+// Strict parsing throws for a URI without a scheme, so a plain file path is never read as a file URI.
+function getComparableUriPath(uri: string): string {
+    let uriPath = URI.parse(uri, true).path
+    if (process.platform === 'win32') {
+        // Backslashes are path separators on Windows
+        uriPath = uriPath.replace(/\\/g, '/')
+    }
+    return path.posix.normalize(uriPath)
 }
 
 // Set up crash monitoring to emit telemetry before process exits
@@ -238,16 +250,16 @@ export const standalone = (props: RuntimeProps) => {
             getAllTextDocuments: async () => documents.all(),
             // Get all workspace folders and return the workspace folder that contains the uri
             getWorkspaceFolder: uri => {
-                const fileUrl = new URL(uri)
-                const normalizedFileUri = fileUrl.pathname || ''
+                const filePath = getComparableUriPath(uri)
 
                 const folders = lspRouter.getAllWorkspaceFolders()
                 if (!folders || folders.length === 0) return undefined
 
                 for (const folder of folders) {
-                    const folderUrl = new URL(folder.uri)
-                    const normalizedFolderUri = folderUrl.pathname || ''
-                    if (normalizedFileUri.startsWith(normalizedFolderUri)) {
+                    const folderPath = getComparableUriPath(folder.uri)
+                    // Match on whole path segments, so /ws does not contain /ws-other
+                    const folderPrefix = folderPath.endsWith('/') ? folderPath : `${folderPath}/`
+                    if (`${filePath}/`.startsWith(folderPrefix)) {
                         return folder
                     }
                 }

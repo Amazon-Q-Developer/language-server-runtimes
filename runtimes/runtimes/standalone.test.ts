@@ -375,6 +375,99 @@ describe('standalone', () => {
 
                     assert.strictEqual(result, workspaceFolders[3])
                 })
+
+                describe('containment', () => {
+                    const workspaceFolder = { name: 'workspace', uri: 'file:///sample/workspace' }
+
+                    beforeEach(() => {
+                        // @ts-ignore
+                        lspRouterStub.getAllWorkspaceFolders = sinon.stub().returns([workspaceFolder])
+                    })
+
+                    it('should match the folder itself and paths inside it', () => {
+                        for (const uri of [
+                            'file:///sample/workspace',
+                            'file:///sample/workspace/',
+                            'file:///sample/workspace/src/file.ts',
+                            'file:///sample/workspace/src%2Ffile.ts',
+                            'file:///sample/workspace/src/../file.ts',
+                        ]) {
+                            assert.strictEqual(features.workspace.getWorkspaceFolder(uri), workspaceFolder, uri)
+                        }
+                    })
+
+                    it('should match paths inside a folder uri that ends with a slash', () => {
+                        const folder = { name: 'workspace', uri: 'file:///sample/workspace/' }
+                        // @ts-ignore
+                        lspRouterStub.getAllWorkspaceFolders = sinon.stub().returns([folder])
+
+                        assert.strictEqual(
+                            features.workspace.getWorkspaceFolder('file:///sample/workspace/a.ts'),
+                            folder
+                        )
+                        assert.strictEqual(
+                            features.workspace.getWorkspaceFolder('file:///sample/workspace2/a.ts'),
+                            undefined
+                        )
+                    })
+
+                    it('should not match a sibling folder whose name starts with the folder name', () => {
+                        for (const uri of [
+                            'file:///sample/workspace2/file.ts',
+                            'file:///sample/workspace-secrets/key.pem',
+                        ]) {
+                            assert.strictEqual(features.workspace.getWorkspaceFolder(uri), undefined, uri)
+                        }
+                    })
+
+                    it('should not match paths that leave the folder through encoded dot segments or separators', () => {
+                        for (const uri of [
+                            'file:///sample/workspace/../secret',
+                            'file:///sample/workspace/%2e%2e%2f%2e%2e%2fsecret',
+                            'file:///sample/workspace/..%2Fsecret',
+                            'file:///sample/workspace/src/%2E%2E%2F%2E%2E%2Fsecret',
+                        ]) {
+                            assert.strictEqual(features.workspace.getWorkspaceFolder(uri), undefined, uri)
+                        }
+                    })
+
+                    it('should decode malformed percent-encoding the way vscode-uri does', () => {
+                        assert.strictEqual(
+                            features.workspace.getWorkspaceFolder('file:///sample/workspace/%E0%A4%A'),
+                            workspaceFolder
+                        )
+                        assert.strictEqual(
+                            features.workspace.getWorkspaceFolder(
+                                'file:///sample/workspace/%E0%2f%2e%2e%2f%2e%2e%2fsecret'
+                            ),
+                            undefined
+                        )
+                    })
+
+                    it('should not return a folder for a plain file path', () => {
+                        let result
+                        try {
+                            result = features.workspace.getWorkspaceFolder('/sample/workspace/file.ts')
+                        } catch {}
+                        assert.strictEqual(result, undefined)
+                    })
+
+                    it('should treat backslashes as separators on Windows', () => {
+                        sinon.stub(process, 'platform').value('win32')
+                        const folder = { name: 'workspace', uri: 'file:///c%3A/sample/workspace' }
+                        // @ts-ignore
+                        lspRouterStub.getAllWorkspaceFolders = sinon.stub().returns([folder])
+
+                        assert.strictEqual(
+                            features.workspace.getWorkspaceFolder('file:///c:/sample/workspace/src%5Cfile.ts'),
+                            folder
+                        )
+                        assert.strictEqual(
+                            features.workspace.getWorkspaceFolder('file:///c%3A/sample/workspace/..%5C..%5Csecret'),
+                            undefined
+                        )
+                    })
+                })
             })
 
             describe('getAllWorkspaceFolders', () => {
