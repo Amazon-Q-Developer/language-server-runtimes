@@ -79,6 +79,7 @@ import { mkdirSync, existsSync, readFileSync } from 'fs'
 import { access, readdir, readFile, rm, stat, copyFile, writeFile, appendFile, mkdir } from 'fs/promises'
 import * as os from 'os'
 import * as path from 'path'
+import { createTempDirPathGetter } from './util/standalone/tempDir'
 import { LspRouter } from './lsp/router/lspRouter'
 import { LspServer } from './lsp/router/lspServer'
 import { BaseChat } from './chat/baseChat'
@@ -284,12 +285,8 @@ export const standalone = (props: RuntimeProps) => {
                         .catch(() => false),
                 getFileSize: path => stat(path),
                 getServerDataDirPath: serverName => getServerDataDirPath(serverName, lspRouter.clientInitializeParams),
-                getTempDirPath: () =>
-                    path.join(
-                        // https://github.com/aws/aws-toolkit-vscode/issues/240
-                        os.type() === 'Darwin' ? '/tmp' : os.tmpdir(),
-                        'aws-language-servers'
-                    ),
+                // `logging` is declared later in this function; the arrow defers the read past its TDZ.
+                getTempDirPath: createTempDirPathGetter({ warn: message => logging.warn(message) }),
                 getUserHomeDir: () => os.homedir(),
                 readdir: path => readdir(path, { withFileTypes: true }),
                 readFile: (path, options?) =>
