@@ -491,6 +491,24 @@ To send encrypted credentials, the `UpdateCredentialsPayload` parameters should 
 }
 ```
 
+When encryption is enabled, [Identity Management](README.md#identity-management) messages also carry secrets as JWE strings in compact serialization, encrypted with the same key and `{ alg: 'dir', enc: 'A256GCM' }` parameters. A string field is a JWE whose payload is the JSON encoding of the string. `updateCredentialsParams.data` is the JWE of `{ "data": <credentials> }`, with `encrypted` set to `true`, as in `aws/credentials/${type}/update`.
+
+The runtime encrypts these fields before it sends them to the client:
+
+- `aws/identity/getSsoToken` results: `ssoToken.accessToken` and `updateCredentialsParams.data`.
+- `aws/identity/getIamCredential` results: `accessKeyId`, `secretAccessKey` and `sessionToken` in `credential.credentials`, and `updateCredentialsParams.data`. `credential.credentials.expiration` is not returned.
+- `aws/identity/listProfiles` results: the `aws_access_key_id`, `aws_secret_access_key` and `aws_session_token` settings in `profiles[].settings`.
+
+Clients must encrypt these fields the same way, and the runtime decrypts them before it passes them to the server:
+
+- `aws/identity/updateProfile` requests: the same three settings in `profile.settings`.
+- `aws/identity/getIamCredential` requests: `accessKeyId`, `secretAccessKey` and `sessionToken` in `options.credentialOverride`.
+- `aws/identity/getMfaCode` results: `code`.
+
+The three profile setting names are matched case-insensitively, so `AWS_SECRET_ACCESS_KEY` is covered too. Other settings, such as `credential_process`, are not encrypted. A field that is left out, `null` or empty needs no encryption, so updateProfile can still delete a setting.
+
+If one of these fields in an updateProfile or getIamCredential request is not encrypted with the session key, the runtime fails the request with `E_ENCRYPTION_REQUIRED` without calling the server. If the `code` in a getMfaCode result is not, the runtime rejects the server's `sendGetMfaCode` call with `E_ENCRYPTION_REQUIRED`; the client gets no error for its response. The runtime also uses `E_ENCRYPTION_REQUIRED` for shapes it cannot check: it fails a listProfiles request whose result has a `profiles` that is not an array, or a profile or `settings` that is not an object; it fails an updateProfile request whose `profile.settings` is not an object, and a getIamCredential request whose `options` or `options.credentialOverride` is not an object; and it rejects `sendGetMfaCode` when the getMfaCode result is not an object.
+
 ### WebWorker
 
 TBD
