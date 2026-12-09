@@ -14,6 +14,7 @@ import { Telemetry } from '../../../server-interface'
 import { OperationalTelemetryProvider, TELEMETRY_SCOPES } from '../../operational-telemetry/operational-telemetry'
 import { getMacSystemProxy } from './getProxySettings/getMacProxySettings'
 import { getWindowsSystemProxy } from './getProxySettings/getWindowsProxySettings'
+import { redactProxyUrl } from './redactProxyUrl'
 
 export class ProxyConfigManager {
     /**
@@ -48,7 +49,7 @@ export class ProxyConfigManager {
             const proxyUrl = process.env[envVar]
             if (proxyUrl) {
                 if (!this.isValidProxyUrl(proxyUrl)) {
-                    console.warn(`Invalid proxy URL in ${envVar}: ${proxyUrl}`)
+                    console.warn(`Invalid proxy URL in ${envVar}`)
                     continue
                 }
                 return proxyUrl
@@ -240,7 +241,7 @@ export class ProxyConfigManager {
                 'AutoDetect' – os‑proxy-config result
                 'NoProxy'– no proxy at all
     @param certs Number of CA certs injected into the Agent
-    @param proxyUrl   The proxy URL (if any) – omitted for Transparent / Failure
+    @param proxyUrl   The proxy URL (if any) – omitted for Transparent / Failure; sent without credentials
     @param ok    Whether the operation succeeded (true | false)
     */
     private emitProxyMetric(
@@ -255,7 +256,7 @@ export class ProxyConfigManager {
             data: {
                 proxyMode: mode,
                 certificatesNumber: certs,
-                ...(proxyUrl && { proxyUrl }),
+                ...(proxyUrl && { proxyUrl: redactProxyUrl(proxyUrl) }),
             },
         })
     }
