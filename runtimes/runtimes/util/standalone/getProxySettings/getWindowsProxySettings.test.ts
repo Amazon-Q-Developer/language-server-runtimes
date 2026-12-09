@@ -83,6 +83,66 @@ describe('getWindowsSystemProxy', () => {
                 (error: Error) => !error.message.includes('s3cret') && !error.message.includes('proxy.example.com')
             )
         })
+
+        describe('reg.exe location', () => {
+            function getRegCommands(env: Record<string, string>): string[] {
+                sinon.stub(process, 'env').value(env)
+                stubRegistry({ ProxyEnable: '0x1', ProxyServer: 'proxy.example.com:8080', ProxyOverride: '<local>' })
+
+                assert.strictEqual(getWindowsSystemProxy()?.proxyUrl, 'http://proxy.example.com:8080')
+
+                const spawnSync = childProcess.spawnSync as unknown as sinon.SinonStub
+                sinon.assert.callCount(spawnSync, 3)
+                return spawnSync.getCalls().map(call => call.args[0])
+            }
+
+            it('runs reg.exe by full path under SystemRoot without a shell', () => {
+                const commands = getRegCommands({ SystemRoot: 'D:\\WINNT', windir: 'E:\\Windows' })
+
+                assert.deepStrictEqual(commands, Array(3).fill('D:\\WINNT\\System32\\reg.exe'))
+                sinon.assert.calledWithExactly(
+                    childProcess.spawnSync as unknown as sinon.SinonStub,
+                    'D:\\WINNT\\System32\\reg.exe',
+                    [
+                        'query',
+                        'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings',
+                        '/v',
+                        'ProxyEnable',
+                    ],
+                    { encoding: 'utf-8' }
+                )
+            })
+
+            it('uses windir when SystemRoot is not set', () => {
+                const commands = getRegCommands({ windir: 'E:\\Windows' })
+
+                assert.deepStrictEqual(commands, Array(3).fill('E:\\Windows\\System32\\reg.exe'))
+            })
+
+            it('accepts a drive-letter path with a lower-case drive or forward slashes', () => {
+                const commands = getRegCommands({ SystemRoot: 'd:/Windows' })
+
+                assert.deepStrictEqual(commands, Array(3).fill('d:\\Windows\\System32\\reg.exe'))
+            })
+
+            for (const [SystemRoot, windir] of [
+                ['evil', '.\\evil'],
+                ['C:Windows', '\\Windows'],
+                ['\\\\server\\share\\Windows', '//server/share/Windows'],
+            ]) {
+                it(`ignores Windows directories that are not drive-letter paths: ${SystemRoot} and ${windir}`, () => {
+                    const commands = getRegCommands({ SystemRoot, windir })
+
+                    assert.deepStrictEqual(commands, Array(3).fill('C:\\Windows\\System32\\reg.exe'))
+                })
+            }
+
+            it('uses C:\\Windows when no Windows directory is set', () => {
+                const commands = getRegCommands({})
+
+                assert.deepStrictEqual(commands, Array(3).fill('C:\\Windows\\System32\\reg.exe'))
+            })
+        })
     })
 
     it('can get the Windows system proxy', function () {
@@ -94,6 +154,28 @@ describe('getWindowsSystemProxy', () => {
         if (result) {
             assert.strictEqual(typeof result.proxyUrl, 'string')
             assert.ok(Array.isArray(result.noProxy))
+        }
+    })
+
+    it('starts System32\\reg.exe on Windows', function () {
+        if (process.platform !== 'win32') return this.skip()
+
+        const spawnSync = sinon.spy(childProcess, 'spawnSync') as unknown as sinon.SinonSpy<
+            [string, string[], object],
+            { error?: Error; status: number | null }
+        >
+        try {
+            // Only the reg.exe calls matter here; an unusable proxy setting on this machine may throw
+            getWindowsSystemProxy()
+        } catch {}
+        sinon.restore()
+
+        sinon.assert.called(spawnSync)
+        for (const call of spawnSync.getCalls()) {
+            assert.match(call.args[0], /^[A-Za-z]:\\.+\\System32\\reg\.exe$/)
+            // A reg.exe that could not be started has an error and a null status; a missing value exits with 1
+            assert.strictEqual(call.returnValue.error, undefined)
+            assert.strictEqual(typeof call.returnValue.status, 'number')
         }
     })
 

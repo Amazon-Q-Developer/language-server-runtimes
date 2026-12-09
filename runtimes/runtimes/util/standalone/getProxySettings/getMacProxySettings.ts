@@ -17,7 +17,7 @@ export interface ProxyConfig {
 export function getMacSystemProxy(): ProxyConfig | undefined {
     // Invoke `scutil --proxy` synchronously
     console.debug('Executing scutil --proxy to retrieve Mac system proxy settings')
-    const result = spawnSync('scutil', ['--proxy'], { encoding: 'utf8' })
+    const result = spawnSync('/usr/sbin/scutil', ['--proxy'], { encoding: 'utf8' })
     if (result.error || result.status !== 0) {
         console.warn(`scutil --proxy failed: ${result.error?.message ?? 'exit code ' + result.status}`)
         return undefined
