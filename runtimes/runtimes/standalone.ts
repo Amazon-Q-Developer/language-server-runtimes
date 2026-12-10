@@ -37,11 +37,17 @@ import {
     CheckDiagnosticsParams,
     OpenWorkspaceFileParams,
     getSupplementalContextRequestType,
+    ListProfilesParams,
+    UpdateProfileParams,
 } from '../protocol'
 import { ProposedFeatures, createConnection } from 'vscode-languageserver/node'
 import {
+    decryptGetIamCredentialParamsWithKey,
+    decryptMfaCodeResultWithKey,
+    decryptUpdateProfileParamsWithKey,
     encryptIamResultWithKey,
     EncryptionInitialization,
+    encryptListProfilesResultWithKey,
     encryptObjectWithKey,
     encryptSsoResultWithKey,
     readEncryptionDetails,
@@ -326,8 +332,27 @@ export const standalone = (props: RuntimeProps) => {
         }
 
         const identityManagement: IdentityManagement = {
-            onListProfiles: handler => lspConnection.onRequest(listProfilesRequestType, handler),
-            onUpdateProfile: handler => lspConnection.onRequest(updateProfileRequestType, handler),
+            onListProfiles: handler =>
+                lspConnection.onRequest(
+                    listProfilesRequestType,
+                    async (params: ListProfilesParams, token: CancellationToken) => {
+                        const result = await handler(params, token)
+                        if (result && !(result instanceof Error) && encryptionKey) {
+                            return encryptListProfilesResultWithKey(result, encryptionKey)
+                        }
+                        return result
+                    }
+                ),
+            onUpdateProfile: handler =>
+                lspConnection.onRequest(
+                    updateProfileRequestType,
+                    async (params: UpdateProfileParams, token: CancellationToken) => {
+                        if (encryptionKey) {
+                            params = await decryptUpdateProfileParamsWithKey(params, encryptionKey)
+                        }
+                        return handler(params, token)
+                    }
+                ),
             onGetSsoToken: handler =>
                 lspConnection.onRequest(
                     getSsoTokenRequestType,
@@ -343,6 +368,9 @@ export const standalone = (props: RuntimeProps) => {
                 lspConnection.onRequest(
                     getIamCredentialRequestType,
                     async (params: GetIamCredentialParams, token: CancellationToken) => {
+                        if (encryptionKey) {
+                            params = await decryptGetIamCredentialParamsWithKey(params, encryptionKey)
+                        }
                         let result = await handler(params, token)
                         if (result && !(result instanceof Error) && encryptionKey) {
                             result = await encryptIamResultWithKey(result, encryptionKey)
@@ -354,7 +382,13 @@ export const standalone = (props: RuntimeProps) => {
             onInvalidateStsCredential: handler => lspConnection.onRequest(invalidateStsCredentialRequestType, handler),
             sendSsoTokenChanged: params => lspConnection.sendNotification(ssoTokenChangedRequestType, params),
             sendStsCredentialChanged: params => lspConnection.sendNotification(stsCredentialChangedRequestType, params),
-            sendGetMfaCode: params => lspConnection.sendRequest(getMfaCodeRequestType, params),
+            sendGetMfaCode: async params => {
+                const result = await lspConnection.sendRequest(getMfaCodeRequestType, params)
+                if (result && encryptionKey) {
+                    return decryptMfaCodeResultWithKey(result, encryptionKey)
+                }
+                return result
+            },
         }
 
         const credentialsProvider: CredentialsProvider = auth.getCredentialsProvider()

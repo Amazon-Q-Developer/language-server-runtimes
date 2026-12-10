@@ -1,6 +1,14 @@
 import { Readable } from 'stream'
 import assert from 'assert'
+import { randomBytes } from 'crypto'
+import { CompactEncrypt } from 'jose'
 import {
+    decryptGetIamCredentialParamsWithKey,
+    decryptMfaCodeResultWithKey,
+    decryptObjectWithKey,
+    decryptUpdateProfileParamsWithKey,
+    encryptListProfilesResultWithKey,
+    encryptObjectWithKey,
     EncryptionInitialization,
     isMessageJWEEncrypted,
     readEncryptionDetails,
@@ -8,6 +16,15 @@ import {
     validateEncryptionDetails,
 } from './encryption'
 import sinon from 'sinon'
+import {
+    AwsErrorCodes,
+    AwsResponseError,
+    GetIamCredentialParams,
+    GetMfaCodeResult,
+    ListProfilesResult,
+    ProfileKind,
+    UpdateProfileParams,
+} from '../../../protocol'
 
 function createReadableStream(): Readable {
     const stream = new Readable()
@@ -172,5 +189,503 @@ describe('isMessageJWEEncrypted', () => {
         const message = `${header}.part2.part3.part4.part5`
         const result = isMessageJWEEncrypted(message, 'alg', 'enc')
         assert.strictEqual(result, true)
+    })
+})
+
+describe('identity management encryption', () => {
+    const key = randomBytes(32).toString('base64')
+    const otherKey = randomBytes(32).toString('base64')
+
+    function isEncryptionRequiredError(error: unknown): boolean {
+        return error instanceof AwsResponseError && error.data?.awsErrorCode === AwsErrorCodes.E_ENCRYPTION_REQUIRED
+    }
+
+    // E_ENCRYPTION_REQUIRED with an error message that does not contain the value
+    function isEncryptionRequiredErrorWithout(value: string): (error: unknown) => boolean {
+        return error => isEncryptionRequiredError(error) && !(error as Error).message.includes(value)
+    }
+
+    // Tokens made with the session key that must not be accepted: other algorithms, and a changed ciphertext
+    async function rejectedTokens(value: string): Promise<[string, string][]> {
+        const encrypt = (alg: string, enc: string) =>
+            new CompactEncrypt(new TextEncoder().encode(JSON.stringify(value)))
+                .setProtectedHeader({ alg, enc })
+                .encrypt(Buffer.from(key, 'base64'))
+        const parts = (await encryptObjectWithKey(value, key)).split('.')
+        parts[3] = (parts[3][0] === 'A' ? 'B' : 'A') + parts[3].slice(1)
+        return [
+            ['A256KW/A256GCM', await encrypt('A256KW', 'A256GCM')],
+            ['dir/A128CBC-HS256', await encrypt('dir', 'A128CBC-HS256')],
+            ['tampered ciphertext', parts.join('.')],
+        ]
+    }
+
+    describe('decryptObjectWithKey', () => {
+        it('decrypts a value encrypted with encryptObjectWithKey', async () => {
+            const jwe = await encryptObjectWithKey('secret', key)
+
+            assert.strictEqual(await decryptObjectWithKey(jwe, key), 'secret')
+        })
+
+        it('rejects a value encrypted with another key', async () => {
+            const jwe = await encryptObjectWithKey('secret', otherKey)
+
+            await assert.rejects(decryptObjectWithKey(jwe, key))
+        })
+
+        it('rejects a value encrypted with the same key but other algorithms', async () => {
+            const encrypt = (alg: string, enc: string) =>
+                new CompactEncrypt(new TextEncoder().encode('"secret"'))
+                    .setProtectedHeader({ alg, enc })
+                    .encrypt(Buffer.from(key, 'base64'))
+
+            await assert.rejects(decryptObjectWithKey(await encrypt('A256KW', 'A256GCM'), key), /"alg"/)
+            await assert.rejects(decryptObjectWithKey(await encrypt('dir', 'A128CBC-HS256'), key), /"enc"/)
+        })
+    })
+
+    describe('encryptListProfilesResultWithKey', () => {
+        it('encrypts the IAM credentials in profile settings and keeps other settings', async () => {
+            const result: ListProfilesResult = {
+                profiles: [
+                    {
+                        kinds: [ProfileKind.IamCredentialsProfile],
+                        name: 'iam',
+                        settings: {
+                            region: 'us-west-2',
+                            aws_access_key_id: 'access-key-id',
+                            aws_secret_access_key: 'secret-access-key',
+                            aws_session_token: 'session-token',
+                        },
+                    },
+                ],
+                ssoSessions: [{ name: 'session', settings: { sso_region: 'us-east-1' } }],
+            }
+
+            const encrypted = await encryptListProfilesResultWithKey(result, key)
+
+            const settings = encrypted.profiles[0].settings!
+            assert.strictEqual(settings.region, 'us-west-2')
+            for (const [name, value] of [
+                ['aws_access_key_id', 'access-key-id'],
+                ['aws_secret_access_key', 'secret-access-key'],
+                ['aws_session_token', 'session-token'],
+            ] as const) {
+                assert.ok(isMessageJWEEncrypted(settings[name]!, 'dir', 'A256GCM'), `${name} is not encrypted`)
+                assert.strictEqual(await decryptObjectWithKey(settings[name]!, key), value)
+            }
+            assert.deepStrictEqual(encrypted.ssoSessions, result.ssoSessions)
+            // The handler's result is not modified
+            assert.strictEqual(result.profiles[0].settings!.aws_secret_access_key, 'secret-access-key')
+        })
+
+        it('leaves profiles without IAM credentials as they are', async () => {
+            const ssoProfile = {
+                kinds: [ProfileKind.SsoTokenProfile],
+                name: 'sso',
+                settings: { region: 'us-west-2', sso_session: 'session' },
+            }
+            const iamProfile = {
+                kinds: [ProfileKind.IamCredentialsProfile],
+                name: 'iam',
+                settings: { aws_access_key_id: 'access-key-id', aws_session_token: '' },
+            }
+
+            const encrypted = await encryptListProfilesResultWithKey(
+                {
+                    profiles: [ssoProfile, { kinds: [ProfileKind.Unknown], name: 'empty' }, iamProfile],
+                    ssoSessions: [],
+                },
+                key
+            )
+
+            assert.strictEqual(encrypted.profiles[0], ssoProfile)
+            assert.deepStrictEqual(encrypted.profiles[1], { kinds: [ProfileKind.Unknown], name: 'empty' })
+            assert.ok(isMessageJWEEncrypted(encrypted.profiles[2].settings!.aws_access_key_id!, 'dir', 'A256GCM'))
+            assert.strictEqual(encrypted.profiles[2].settings!.aws_session_token, '')
+        })
+
+        it('encrypts IAM credentials whose setting names differ in case', async () => {
+            const settings = {
+                AWS_SECRET_ACCESS_KEY: 'upper-case-secret',
+                Aws_Access_Key_Id: 'mixed-case-id',
+                credential_process: 'credential-process',
+            }
+            const result = {
+                profiles: [{ kinds: [ProfileKind.IamCredentialsProfile], name: 'iam', settings }],
+                ssoSessions: [],
+            } as unknown as ListProfilesResult
+
+            const encrypted = (await encryptListProfilesResultWithKey(result, key)).profiles[0].settings as Record<
+                string,
+                string
+            >
+
+            assert.strictEqual(await decryptObjectWithKey(encrypted.AWS_SECRET_ACCESS_KEY, key), 'upper-case-secret')
+            assert.strictEqual(await decryptObjectWithKey(encrypted.Aws_Access_Key_Id, key), 'mixed-case-id')
+            assert.strictEqual(encrypted.credential_process, 'credential-process')
+        })
+
+        it('rejects profiles that are not an array', async () => {
+            const profile = { kinds: [], name: 'iam', settings: { aws_secret_access_key: 'secret-access-key' } }
+
+            for (const profiles of [{ iam: profile }, profile, 'profiles']) {
+                await assert.rejects(
+                    encryptListProfilesResultWithKey(
+                        { profiles, ssoSessions: [] } as unknown as ListProfilesResult,
+                        key
+                    ),
+                    isEncryptionRequiredErrorWithout('secret-access-key')
+                )
+            }
+        })
+
+        it('rejects profiles that are not objects', async () => {
+            for (const profile of [null, 'iam', ['iam', { aws_secret_access_key: 'secret-access-key' }]]) {
+                await assert.rejects(
+                    encryptListProfilesResultWithKey(
+                        { profiles: [profile], ssoSessions: [] } as unknown as ListProfilesResult,
+                        key
+                    ),
+                    isEncryptionRequiredError
+                )
+            }
+        })
+
+        it('rejects profile settings that are not objects', async () => {
+            for (const settings of ['aws_secret_access_key=secret-access-key', [['aws_secret_access_key', 'secret']]]) {
+                await assert.rejects(
+                    encryptListProfilesResultWithKey(
+                        {
+                            profiles: [{ kinds: [], name: 'iam', settings }],
+                            ssoSessions: [],
+                        } as unknown as ListProfilesResult,
+                        key
+                    ),
+                    isEncryptionRequiredErrorWithout('secret-access-key')
+                )
+            }
+        })
+
+        it('returns a result without profiles, and profiles with null settings, as they are', async () => {
+            const withoutProfiles = { ssoSessions: [] } as unknown as ListProfilesResult
+            const nullSettings = {
+                kinds: [],
+                name: 'iam',
+                settings: null,
+            } as unknown as ListProfilesResult['profiles'][0]
+
+            assert.strictEqual(await encryptListProfilesResultWithKey(withoutProfiles, key), withoutProfiles)
+            assert.strictEqual(
+                (await encryptListProfilesResultWithKey({ profiles: [nullSettings], ssoSessions: [] }, key))
+                    .profiles[0],
+                nullSettings
+            )
+        })
+    })
+
+    describe('decryptUpdateProfileParamsWithKey', () => {
+        function paramsWithSettings(settings: Record<string, unknown>): UpdateProfileParams {
+            return {
+                profile: {
+                    kinds: [ProfileKind.IamCredentialsProfile],
+                    name: 'iam',
+                    settings: { region: 'us-west-2', ...settings } as UpdateProfileParams['profile']['settings'],
+                },
+            }
+        }
+
+        it('decrypts encrypted IAM credentials in profile settings', async () => {
+            const params = paramsWithSettings({
+                aws_access_key_id: await encryptObjectWithKey('access-key-id', key),
+                aws_secret_access_key: await encryptObjectWithKey('secret-access-key', key),
+                aws_session_token: await encryptObjectWithKey('session-token', key),
+            })
+
+            const decrypted = await decryptUpdateProfileParamsWithKey(params, key)
+
+            assert.deepStrictEqual(decrypted.profile.settings, {
+                region: 'us-west-2',
+                aws_access_key_id: 'access-key-id',
+                aws_secret_access_key: 'secret-access-key',
+                aws_session_token: 'session-token',
+            })
+        })
+
+        it('returns params without IAM credentials as they are', async () => {
+            const params: UpdateProfileParams = {
+                profile: {
+                    kinds: [ProfileKind.SsoTokenProfile],
+                    name: 'sso',
+                    settings: { region: 'us-west-2', sso_session: 'session' },
+                },
+                ssoSession: { name: 'session', settings: { sso_region: 'us-east-1', sso_start_url: 'https://start' } },
+            }
+
+            assert.strictEqual(await decryptUpdateProfileParamsWithKey(params, key), params)
+        })
+
+        it('passes settings that delete IAM credentials through', async () => {
+            const params = paramsWithSettings({
+                aws_access_key_id: null,
+                aws_secret_access_key: undefined,
+                aws_session_token: '',
+            })
+
+            assert.strictEqual(await decryptUpdateProfileParamsWithKey(params, key), params)
+        })
+
+        it('rejects plaintext IAM credentials', async () => {
+            for (const name of ['aws_access_key_id', 'aws_secret_access_key', 'aws_session_token']) {
+                await assert.rejects(
+                    decryptUpdateProfileParamsWithKey(paramsWithSettings({ [name]: 'plaintext' }), key),
+                    isEncryptionRequiredError,
+                    `${name} was accepted in plaintext`
+                )
+            }
+        })
+
+        it('rejects IAM credentials that are not strings', async () => {
+            await assert.rejects(
+                decryptUpdateProfileParamsWithKey(paramsWithSettings({ aws_secret_access_key: 12345 }), key),
+                isEncryptionRequiredError
+            )
+        })
+
+        it('rejects IAM credentials encrypted with another key', async () => {
+            const params = paramsWithSettings({
+                aws_secret_access_key: await encryptObjectWithKey('secret-access-key', otherKey),
+            })
+
+            await assert.rejects(decryptUpdateProfileParamsWithKey(params, key), isEncryptionRequiredError)
+        })
+
+        it('rejects encrypted IAM credentials that do not hold a string', async () => {
+            const params = paramsWithSettings({
+                aws_secret_access_key: await encryptObjectWithKey({ value: 'secret-access-key' }, key),
+            })
+
+            await assert.rejects(decryptUpdateProfileParamsWithKey(params, key), isEncryptionRequiredError)
+        })
+
+        it('does not modify the params', async () => {
+            const encryptedSecret = await encryptObjectWithKey('secret-access-key', key)
+            const params = paramsWithSettings({ aws_secret_access_key: encryptedSecret })
+
+            await decryptUpdateProfileParamsWithKey(params, key)
+
+            assert.strictEqual(params.profile.settings!.aws_secret_access_key, encryptedSecret)
+        })
+
+        it('rejects IAM credentials encrypted with other algorithms or a changed ciphertext', async () => {
+            for (const [name, token] of await rejectedTokens('secret-access-key')) {
+                await assert.rejects(
+                    decryptUpdateProfileParamsWithKey(paramsWithSettings({ aws_secret_access_key: token }), key),
+                    isEncryptionRequiredError,
+                    `${name} was accepted`
+                )
+            }
+        })
+
+        it('decrypts IAM credentials whose setting names differ in case', async () => {
+            const params = paramsWithSettings({
+                AWS_SECRET_ACCESS_KEY: await encryptObjectWithKey('upper-case-secret', key),
+                Aws_Access_Key_Id: await encryptObjectWithKey('mixed-case-id', key),
+                credential_process: 'credential-process',
+            })
+
+            const decrypted = await decryptUpdateProfileParamsWithKey(params, key)
+
+            assert.deepStrictEqual(decrypted.profile.settings, {
+                region: 'us-west-2',
+                AWS_SECRET_ACCESS_KEY: 'upper-case-secret',
+                Aws_Access_Key_Id: 'mixed-case-id',
+                credential_process: 'credential-process',
+            })
+        })
+
+        it('rejects plaintext IAM credentials whose setting names differ in case', async () => {
+            for (const name of ['AWS_SECRET_ACCESS_KEY', 'Aws_Session_Token']) {
+                await assert.rejects(
+                    decryptUpdateProfileParamsWithKey(paramsWithSettings({ [name]: 'plaintext-secret' }), key),
+                    isEncryptionRequiredErrorWithout('plaintext-secret'),
+                    `${name} was accepted in plaintext`
+                )
+            }
+        })
+
+        it('rejects profile settings that are not objects', async () => {
+            for (const settings of ['aws_secret_access_key=secret-access-key', [['aws_secret_access_key', 'secret']]]) {
+                const params = { profile: { kinds: [], name: 'iam', settings } } as unknown as UpdateProfileParams
+
+                await assert.rejects(
+                    decryptUpdateProfileParamsWithKey(params, key),
+                    isEncryptionRequiredErrorWithout('secret-access-key')
+                )
+            }
+        })
+
+        it('returns params with null settings as they are', async () => {
+            const params = { profile: { kinds: [], name: 'iam', settings: null } } as unknown as UpdateProfileParams
+
+            assert.strictEqual(await decryptUpdateProfileParamsWithKey(params, key), params)
+        })
+    })
+
+    describe('decryptGetIamCredentialParamsWithKey', () => {
+        function paramsWithOverride(credentialOverride: unknown): GetIamCredentialParams {
+            return {
+                profileName: 'iam',
+                options: { callStsOnInvalidIamCredential: false, credentialOverride },
+            } as GetIamCredentialParams
+        }
+
+        it('decrypts encrypted IAM credentials in the credential override', async () => {
+            const params = paramsWithOverride({
+                accessKeyId: await encryptObjectWithKey('access-key-id', key),
+                secretAccessKey: await encryptObjectWithKey('secret-access-key', key),
+                sessionToken: await encryptObjectWithKey('session-token', key),
+            })
+
+            const decrypted = await decryptGetIamCredentialParamsWithKey(params, key)
+
+            assert.deepStrictEqual(decrypted, {
+                profileName: 'iam',
+                options: {
+                    callStsOnInvalidIamCredential: false,
+                    credentialOverride: {
+                        accessKeyId: 'access-key-id',
+                        secretAccessKey: 'secret-access-key',
+                        sessionToken: 'session-token',
+                    },
+                },
+            })
+        })
+
+        it('returns params without IAM credentials in the credential override as they are', async () => {
+            const cases: GetIamCredentialParams[] = [
+                { profileName: 'iam' },
+                { profileName: 'iam', options: { callStsOnInvalidIamCredential: false } },
+                paramsWithOverride(null),
+                paramsWithOverride({ accessKeyId: '', secretAccessKey: null, sessionToken: undefined }),
+            ]
+
+            for (const params of cases) {
+                assert.strictEqual(await decryptGetIamCredentialParamsWithKey(params, key), params)
+            }
+        })
+
+        it('rejects plaintext IAM credentials', async () => {
+            for (const name of ['accessKeyId', 'secretAccessKey', 'sessionToken']) {
+                await assert.rejects(
+                    decryptGetIamCredentialParamsWithKey(paramsWithOverride({ [name]: 'plaintext-secret' }), key),
+                    isEncryptionRequiredErrorWithout('plaintext-secret'),
+                    `${name} was accepted in plaintext`
+                )
+            }
+        })
+
+        it('rejects IAM credentials that are not strings', async () => {
+            await assert.rejects(
+                decryptGetIamCredentialParamsWithKey(paramsWithOverride({ secretAccessKey: 12345 }), key),
+                isEncryptionRequiredError
+            )
+        })
+
+        it('rejects IAM credentials encrypted with another key, other algorithms or a changed ciphertext', async () => {
+            const tokens: [string, string][] = [
+                ['another key', await encryptObjectWithKey('secret-access-key', otherKey)],
+                ...(await rejectedTokens('secret-access-key')),
+            ]
+            for (const [name, token] of tokens) {
+                await assert.rejects(
+                    decryptGetIamCredentialParamsWithKey(paramsWithOverride({ secretAccessKey: token }), key),
+                    isEncryptionRequiredError,
+                    `${name} was accepted`
+                )
+            }
+        })
+
+        it('rejects options and credential overrides that are not objects', async () => {
+            const cases = [
+                { profileName: 'iam', options: 'secret-access-key' },
+                { profileName: 'iam', options: ['secret-access-key'] },
+                paramsWithOverride('secret-access-key'),
+                paramsWithOverride(['secret-access-key']),
+            ] as unknown as GetIamCredentialParams[]
+
+            for (const params of cases) {
+                await assert.rejects(
+                    decryptGetIamCredentialParamsWithKey(params, key),
+                    isEncryptionRequiredErrorWithout('secret-access-key')
+                )
+            }
+        })
+
+        it('does not modify the params', async () => {
+            const encryptedSecret = await encryptObjectWithKey('secret-access-key', key)
+            const params = paramsWithOverride({ secretAccessKey: encryptedSecret })
+
+            await decryptGetIamCredentialParamsWithKey(params, key)
+
+            assert.strictEqual(params.options!.credentialOverride!.secretAccessKey, encryptedSecret)
+        })
+    })
+
+    describe('decryptMfaCodeResultWithKey', () => {
+        it('decrypts an encrypted MFA code', async () => {
+            const result = await decryptMfaCodeResultWithKey(
+                { code: await encryptObjectWithKey('123456', key), mfaSerial: 'serial' },
+                key
+            )
+
+            assert.deepStrictEqual(result, { code: '123456', mfaSerial: 'serial' })
+        })
+
+        it('rejects a plaintext MFA code', async () => {
+            await assert.rejects(
+                decryptMfaCodeResultWithKey({ code: '123456', mfaSerial: 'serial' }, key),
+                isEncryptionRequiredError
+            )
+            await assert.rejects(
+                decryptMfaCodeResultWithKey({ code: 123456 as unknown as string, mfaSerial: 'serial' }, key),
+                isEncryptionRequiredError
+            )
+        })
+
+        it('rejects an MFA code encrypted with another key', async () => {
+            await assert.rejects(
+                decryptMfaCodeResultWithKey(
+                    { code: await encryptObjectWithKey('123456', otherKey), mfaSerial: 'serial' },
+                    key
+                ),
+                isEncryptionRequiredError
+            )
+        })
+
+        it('returns a result without a code as it is', async () => {
+            const result = { code: '', mfaSerial: 'serial' }
+
+            assert.strictEqual(await decryptMfaCodeResultWithKey(result, key), result)
+        })
+
+        it('rejects an MFA code encrypted with other algorithms or a changed ciphertext', async () => {
+            for (const [name, token] of await rejectedTokens('123456')) {
+                await assert.rejects(
+                    decryptMfaCodeResultWithKey({ code: token, mfaSerial: 'serial' }, key),
+                    isEncryptionRequiredError,
+                    `${name} was accepted`
+                )
+            }
+        })
+
+        it('rejects a result that is not an object', async () => {
+            for (const result of ['123456', 123456, ['123456']]) {
+                await assert.rejects(
+                    decryptMfaCodeResultWithKey(result as unknown as GetMfaCodeResult, key),
+                    isEncryptionRequiredErrorWithout('123456')
+                )
+            }
+        })
     })
 })
