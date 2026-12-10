@@ -310,28 +310,58 @@ describe('standalone', () => {
             })
 
             describe('fs.getTempDirPath', () => {
-                it('should use /tmp path when on Darwin', () => {
-                    // Only run this test on Darwin
-                    if (os.type() !== 'Darwin') {
-                        return // Skip on non-Darwin
-                    }
+                const previousTmpDir = process.env.TMPDIR
+                let tempRoot: string
 
-                    const result = features.workspace.fs.getTempDirPath()
-                    const expected = path.join('/tmp', 'aws-language-servers')
-
-                    assert.strictEqual(result, expected)
+                beforeEach(async () => {
+                    tempRoot = await fsPromises.realpath(
+                        await fsPromises.mkdtemp(path.join(os.tmpdir(), 'standalone-temp-'))
+                    )
+                    // os.tmpdir() reads TMPDIR on every call outside Windows
+                    process.env.TMPDIR = tempRoot
                 })
 
-                it('should use os.tmpdir() path when on non-Darwin systems', () => {
-                    // Only run this test on non-Darwin
-                    if (os.type() === 'Darwin') {
-                        return // Skip on Darwin
-                    }
+                afterEach(async () => {
+                    if (previousTmpDir === undefined) delete process.env.TMPDIR
+                    else process.env.TMPDIR = previousTmpDir
+                    await fsPromises.rm(tempRoot, { recursive: true, force: true })
+                })
+
+                it('should keep the per-user aws-language-servers temp folder on Windows', () => {
+                    sinon.stub(process, 'platform').value('win32')
 
                     const result = features.workspace.fs.getTempDirPath()
-                    const expected = path.join(os.tmpdir(), 'aws-language-servers')
 
-                    assert.strictEqual(result, expected)
+                    assert.strictEqual(result, path.join(os.tmpdir(), 'aws-language-servers'))
+                })
+
+                for (const platform of ['darwin', 'linux']) {
+                    it(`should return a private per-user directory under os.tmpdir() on ${platform}`, async function () {
+                        if (process.platform === 'win32') this.skip()
+                        sinon.stub(process, 'platform').value(platform)
+
+                        const result = features.workspace.fs.getTempDirPath()
+
+                        assert.strictEqual(result, path.join(tempRoot, `aws-language-servers-${process.geteuid!()}`))
+                        const stats = await fsPromises.lstat(result)
+                        assert.ok(stats.isDirectory())
+                        assert.strictEqual(stats.uid, process.geteuid!())
+                        assert.strictEqual(stats.mode & 0o777, 0o700)
+                    })
+                }
+
+                it('should log a refused directory through the runtime logger', async function () {
+                    if (process.platform === 'win32') this.skip()
+                    const userDir = path.join(tempRoot, `aws-language-servers-${process.geteuid!()}`)
+                    await fsPromises.symlink(tempRoot, userDir)
+
+                    const result = features.workspace.fs.getTempDirPath()
+
+                    assert.notStrictEqual(result, userDir)
+                    sinon.assert.calledWithMatch(
+                        stubConnection.console.warn as sinon.SinonStub,
+                        sinon.match(`${userDir} is not safe to use (a symbolic link)`)
+                    )
                 })
             })
 
