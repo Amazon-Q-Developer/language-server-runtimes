@@ -7,6 +7,7 @@
  */
 import { spawnSync } from 'child_process'
 import { parseScutilOutput } from './parseScutil'
+import { redactProxyUrl } from '../redactProxyUrl'
 
 export interface ProxyConfig {
     proxyUrl: string
@@ -35,7 +36,7 @@ export function getMacSystemProxy(): ProxyConfig | undefined {
 
     // Honor PAC URL first if configured
     if (settings.ProxyAutoConfigEnable === '1' && settings.ProxyAutoConfigURLString) {
-        console.debug(`PAC URL detected: ${settings.ProxyAutoConfigURLString}`)
+        console.debug(`PAC URL detected: ${redactProxyUrl(settings.ProxyAutoConfigURLString)}`)
         // TODO: Parse PAC file to get actual proxy
         // For now, skip PAC and fall through to manual proxy settings
         console.warn('PAC file support not yet implemented, falling back to manual proxy settings')
@@ -43,13 +44,16 @@ export function getMacSystemProxy(): ProxyConfig | undefined {
 
     // Otherwise pick the first enabled protocol
     console.debug('Checking for enabled proxy protocols')
+    // The server fields can hold proxy credentials, so the log lines get the redacted URL
     if (settings.HTTPEnable === '1' && settings.HTTPProxy && settings.HTTPPort) {
-        console.debug(`Using HTTP proxy: ${settings.HTTPProxy}:${settings.HTTPPort}`)
-        return { proxyUrl: `http://${settings.HTTPProxy}:${settings.HTTPPort}`, noProxy }
+        const proxyUrl = `http://${settings.HTTPProxy}:${settings.HTTPPort}`
+        console.debug(`Using HTTP proxy: ${redactProxyUrl(proxyUrl)}`)
+        return { proxyUrl, noProxy }
     }
     if (settings.HTTPSEnable === '1' && settings.HTTPSProxy && settings.HTTPSPort) {
-        console.debug(`Using HTTPS proxy: ${settings.HTTPSProxy}:${settings.HTTPSPort}`)
-        return { proxyUrl: `http://${settings.HTTPSProxy}:${settings.HTTPSPort}`, noProxy }
+        const proxyUrl = `http://${settings.HTTPSProxy}:${settings.HTTPSPort}`
+        console.debug(`Using HTTPS proxy: ${redactProxyUrl(proxyUrl)}`)
+        return { proxyUrl, noProxy }
     }
     // TODO: Enable support for SOCKS Proxy
     // if (settings.SOCKSEnable === '1' && settings.SOCKSProxy && settings.SOCKSPort) {

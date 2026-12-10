@@ -6,6 +6,7 @@
  * https://github.com/httptoolkit/windows-system-proxy/blob/main/src/index.ts
  */
 import { spawnSync } from 'node:child_process'
+import { redactProxyUrl } from '../redactProxyUrl'
 
 export interface ProxyConfig {
     proxyUrl: string
@@ -69,9 +70,10 @@ export function getWindowsSystemProxy(): ProxyConfig | undefined {
                 undefined
 
         if (!proxyUrl) {
-            throw new Error(`Could not get usable proxy URL from ${proxyConfigString}`)
+            // The registry value is left out of the message because it can hold proxy credentials
+            throw new Error('Could not get usable proxy URL from the ProxyServer registry value')
         }
-        console.debug(`Selected proxy URL: ${proxyUrl}`)
+        console.debug(`Selected proxy URL: ${redactProxyUrl(proxyUrl)}`)
 
         return {
             proxyUrl,
