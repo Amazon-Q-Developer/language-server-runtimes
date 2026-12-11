@@ -20,7 +20,9 @@ type Tool<T, R> = {
 }
 
 export const newAgent = (): Agent => {
-    const tools: Record<string, Tool<any, any>> = {}
+    // No prototype, so every tool name, including `__proto__` and `constructor`, is an own key
+    // and a lookup only finds tools that were added
+    const tools: Record<string, Tool<any, any>> = Object.create(null)
     const ajv = new Ajv({ strictSchema: false })
     const builtInToolNames: string[] = []
     const builtInWriteToolNames: string[] = []
