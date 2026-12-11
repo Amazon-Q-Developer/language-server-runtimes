@@ -1,6 +1,6 @@
-import { jwtDecrypt } from 'jose'
+import { errors, jwtDecrypt } from 'jose'
 import { Connection } from 'vscode-languageserver'
-import { CredentialsEncoding } from './standalone/encryption'
+import { CredentialsEncoding, encryptionRequiredError, isMessageJWEEncrypted } from './standalone/encryption'
 import {
     UpdateCredentialsParams,
     iamCredentialsUpdateRequestType,
@@ -53,6 +53,12 @@ export class Auth {
         if (key) {
             this.key = Buffer.from(key, 'base64')
             this.credentialsEncoding = encoding
+            if (this.key.length !== 32) {
+                // A256GCM needs a 256-bit key, so every encrypted credentials update would fail
+                this.connection.console.warn(
+                    `Runtime: The credentials encryption key is ${this.key.length * 8} bits, not 256 bits`
+                )
+            }
         }
         this.lspRouter = lspRouter
         this.credentialsProvider = {
@@ -175,9 +181,7 @@ export class Auth {
         this.connection.console.info('Runtime: Registering IAM credentials update handler')
 
         this.connection.onRequest(iamCredentialsUpdateRequestType, async (request: UpdateCredentialsParams) => {
-            const iamCredentials = request.encrypted
-                ? await this.decodeCredentialsRequestToken<IamCredentials>(request)
-                : (request.data as IamCredentials)
+            const iamCredentials = await this.getRequestCredentials<IamCredentials>(request)
 
             if (isIamCredentials(iamCredentials)) {
                 this.setCredentials(iamCredentials)
@@ -199,9 +203,7 @@ export class Auth {
         this.connection.console.info('Runtime: Registering bearer credentials update handler')
 
         this.connection.onRequest(bearerCredentialsUpdateRequestType, async (request: UpdateCredentialsParams) => {
-            const bearerCredentials = request.encrypted
-                ? await this.decodeCredentialsRequestToken<BearerCredentials>(request)
-                : (request.data as BearerCredentials)
+            const bearerCredentials = await this.getRequestCredentials<BearerCredentials>(request)
 
             if (isBearerCredentials(bearerCredentials)) {
                 if ((request as any).credentialkey === 'atx-bearer') {
@@ -264,7 +266,34 @@ export class Auth {
         this.lspRouter.onCredentialsUpdate(type)
     }
 
-    private async decodeCredentialsRequestToken<T>(request: UpdateCredentialsParams): Promise<T> {
+    /**
+     * Returns the credentials of an update request. With a session key, a request with data must have `encrypted`
+     * set to true and data that is a JWE made with the key. Any other request with data fails with
+     * E_ENCRYPTION_REQUIRED before the stored credentials change. A request without data fails as invalid
+     * credentials, which clears them: Amazon Q for Eclipse sends one when its token expires.
+     */
+    private async getRequestCredentials<T>(request: UpdateCredentialsParams): Promise<T> {
+        if (!this.key) {
+            return request.encrypted ? await this.decodeCredentialsRequestToken<T>(request.data) : (request.data as T)
+        }
+
+        if (typeof request !== 'object' || request === null || Array.isArray(request)) {
+            this.connection.console.warn('Runtime: Rejected a credentials update request that is not an object')
+            throw encryptionRequiredError('Credentials update request must be an object')
+        }
+        // Read once, so that the values checked are the values used
+        const { data, encrypted } = request
+        if (data === undefined || data === null) {
+            return data as T
+        }
+        if (encrypted !== true || typeof data !== 'string' || !isMessageJWEEncrypted(data, 'dir', 'A256GCM')) {
+            this.connection.console.warn('Runtime: Rejected a credentials update without encrypted: true and a JWE')
+            throw encryptionRequiredError('Credentials must be encrypted')
+        }
+        return await this.decodeCredentialsRequestToken<T>(data)
+    }
+
+    private async decodeCredentialsRequestToken<T>(data: UpdateCredentialsParams['data']): Promise<T> {
         this.connection.console.info('Runtime: Decoding encrypted credentials token')
         if (!this.key) {
             throw new Error('No encryption key')
@@ -272,11 +301,24 @@ export class Auth {
 
         if (this.credentialsEncoding === 'JWT') {
             this.connection.console.info('Decoding JWT token')
-            const result = await jwtDecrypt(request.data as string, this.key, {
-                clockTolerance: 60, // Allow up to 60 seconds to account for clock differences
-                contentEncryptionAlgorithms: ['A256GCM'],
-                keyManagementAlgorithms: ['dir'],
-            })
+            let result
+            try {
+                result = await jwtDecrypt(data as string, this.key, {
+                    clockTolerance: 60, // Allow up to 60 seconds to account for clock differences
+                    contentEncryptionAlgorithms: ['A256GCM'],
+                    keyManagementAlgorithms: ['dir'],
+                })
+            } catch (error) {
+                // Claims are checked after decryption, so only a sender with the key gets these errors.
+                // The jose error also holds the decrypted claims, so only its message is passed on
+                if (error instanceof errors.JWTExpired || error instanceof errors.JWTClaimValidationFailed) {
+                    throw new Error(error.message)
+                }
+                // Other errors can quote the JWE header, which anyone can write, so only the error code is logged
+                const code = error instanceof errors.JOSEError ? error.code : 'unknown error'
+                this.connection.console.warn(`Runtime: Credentials could not be decrypted (${code})`)
+                throw encryptionRequiredError('Credentials could not be decrypted')
+            }
             if (!result.payload.data) {
                 throw new Error('JWT payload not found')
             }
