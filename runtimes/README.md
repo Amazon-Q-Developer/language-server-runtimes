@@ -491,6 +491,8 @@ To send encrypted credentials, the `UpdateCredentialsPayload` parameters should 
 }
 ```
 
+When encryption is enabled, the runtime accepts credentials in these requests only in this form. If an `UpdateCredentialsPayload` has `data`, `encrypted` must be `true` and `data` must be a JWE made with the session key and `{ alg: 'dir', enc: 'A256GCM' }`; otherwise the runtime fails the request with `E_ENCRYPTION_REQUIRED` and keeps the credentials it has. A payload without `data` carries no credentials: it fails as invalid credentials and clears the stored credentials of that type. To remove credentials, send `aws/credentials/${type}/delete`.
+
 When encryption is enabled, [Identity Management](README.md#identity-management) messages also carry secrets as JWE strings in compact serialization, encrypted with the same key and `{ alg: 'dir', enc: 'A256GCM' }` parameters. A string field is a JWE whose payload is the JSON encoding of the string. `updateCredentialsParams.data` is the JWE of `{ "data": <credentials> }`, with `encrypted` set to `true`, as in `aws/credentials/${type}/update`.
 
 The runtime encrypts these fields before it sends them to the client:

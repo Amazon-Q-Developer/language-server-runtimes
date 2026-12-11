@@ -182,7 +182,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
     return prototype === Object.prototype || prototype === null
 }
 
-function encryptionRequiredError(message: string): AwsResponseError {
+export function encryptionRequiredError(message: string): AwsResponseError {
     return new AwsResponseError(message, { awsErrorCode: AwsErrorCodes.E_ENCRYPTION_REQUIRED })
 }
 
