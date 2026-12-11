@@ -78,10 +78,9 @@ describe('getWindowsSystemProxy', () => {
         it('does not put the registry value in the error for an unusable proxy setting', () => {
             stubRegistry({ ProxyEnable: '0x1', ProxyServer: 'socks=alice:s3cret@proxy.example.com:1080' })
 
-            assert.throws(
-                () => getWindowsSystemProxy(),
-                (error: Error) => !error.message.includes('s3cret') && !error.message.includes('proxy.example.com')
-            )
+            assert.throws(() => getWindowsSystemProxy(), {
+                message: 'Could not get usable proxy URL from the ProxyServer registry value',
+            })
         })
 
         describe('reg.exe location', () => {
