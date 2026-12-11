@@ -315,16 +315,22 @@ The agent feature uses the following interface:
 ```ts
 export type Agent = {
     /**
-     * Add a tool to the local tool repository. Tools with the same name will be overwritten.
+     * Add a tool to the local tool repository. A tool with the same name is replaced, together with
+     * its classification.
+     *
+     * Throws an error, and keeps the registered tool, if a built-in tool with the same name is
+     * registered and the new tool is not classified as built-in.
      *
      * Tools should be called using `runTool`.
      *
      * @param spec Tool Specification
      * @param handler The async method to execute when the tool is called
+     * @param toolClassification The classification of the tool. Built-in tools are `BuiltIn` or `BuiltInCanWrite`
      */
     addTool: <T extends InferSchema<S['inputSchema']>, S extends ToolSpec, R>(
         spec: S,
-        handler: (input: T, token?: CancellationToken) => Promise<R>
+        handler: (input: T, token?: CancellationToken) => Promise<R>,
+        toolClassification?: ToolClassification
     ) => void
 
     /**
