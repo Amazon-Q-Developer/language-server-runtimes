@@ -51,6 +51,18 @@ describe('getMacSystemProxy', () => {
             assertNotLogged('s3cret')
         })
 
+        it('runs scutil by full path', () => {
+            stubScutil({ HTTPEnable: '1', HTTPPort: '8080', HTTPProxy: 'proxy.example.com' })
+
+            assert.strictEqual(getMacSystemProxy()?.proxyUrl, 'http://proxy.example.com:8080')
+            sinon.assert.calledOnceWithExactly(
+                childProcess.spawnSync as unknown as sinon.SinonStub,
+                '/usr/sbin/scutil',
+                ['--proxy'],
+                { encoding: 'utf8' }
+            )
+        })
+
         it('logs only the scheme and host of a PAC URL', () => {
             sinon.stub(console, 'warn')
             stubScutil({

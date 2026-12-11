@@ -6,6 +6,7 @@
  * https://github.com/httptoolkit/windows-system-proxy/blob/main/src/index.ts
  */
 import { spawnSync } from 'node:child_process'
+import * as path from 'node:path'
 import { redactProxyUrl } from '../redactProxyUrl'
 
 export interface ProxyConfig {
@@ -15,9 +16,19 @@ export interface ProxyConfig {
 
 const INTERNET_SETTINGS_KEY = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings'
 
+// A bare 'reg' is looked up in the working directory and on PATH, so run System32\reg.exe by its full path.
+// Only drive-letter paths are used: a rooted path such as \Windows resolves on the working directory's drive.
+const DRIVE_LETTER_PATH = /^[A-Za-z]:[\\/]/
+
+function getRegExePath(): string {
+    const windowsDir =
+        [process.env.SystemRoot, process.env.windir].find(dir => dir && DRIVE_LETTER_PATH.test(dir)) ?? 'C:\\Windows'
+    return path.win32.join(windowsDir, 'System32', 'reg.exe')
+}
+
 function readRegistryValue(name: string): string | undefined {
     if (process.platform !== 'win32') return undefined
-    const result = spawnSync('reg', ['query', INTERNET_SETTINGS_KEY, '/v', name], { encoding: 'utf-8' })
+    const result = spawnSync(getRegExePath(), ['query', INTERNET_SETTINGS_KEY, '/v', name], { encoding: 'utf-8' })
     if (result.status !== 0) return undefined
     // reg query output format: "    name    REG_SZ    value"
     const match = result.stdout.match(new RegExp(`^\\s+${name}\\s+REG_(?:SZ|DWORD)\\s+(.+)$`, 'm'))
