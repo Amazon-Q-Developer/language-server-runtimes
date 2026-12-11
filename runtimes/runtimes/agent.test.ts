@@ -207,4 +207,76 @@ describe('Agent Tools', () => {
         assert.equal(AGENT.getBuiltInToolNames().length, 0)
         assert.equal(AGENT.getBuiltInWriteToolNames().length, 0)
     })
+
+    describe('tool names that are also property names of ordinary objects', () => {
+        // Every property name that a plain object inherits, and `prototype`
+        const SPECIAL_NAMES = [...Object.getOwnPropertyNames(Object.prototype), 'prototype']
+        const INPUT = { test: 'test' }
+        let objectPrototypeBefore: PropertyDescriptorMap
+
+        const listedNames = () => AGENT.getTools().map(tool => tool.name)
+        const listedBedrockNames = () => AGENT.getTools({ format: 'bedrock' }).map(tool => tool.toolSpecification.name)
+
+        beforeEach(() => {
+            objectPrototypeBefore = Object.getOwnPropertyDescriptors(Object.prototype)
+        })
+
+        afterEach(() => {
+            assert.deepStrictEqual(Object.getOwnPropertyDescriptors(Object.prototype), objectPrototypeBefore)
+            assert.strictEqual(({} as any).__proto__, Object.prototype)
+        })
+
+        it('should cover __proto__, constructor and the other inherited names', () => {
+            const inheritedNames = Object.getOwnPropertyNames(Object.prototype)
+            for (const name of ['__proto__', 'constructor', 'toString', 'hasOwnProperty', 'valueOf']) {
+                assert.ok(inheritedNames.includes(name), name)
+            }
+        })
+
+        // The registry keeps the listing order of a plain object, which callers already get from getTools()
+        it('should list integer-like names first in ascending order, then the others in the order added', () => {
+            for (const name of ['b', '10', 'a', '2', '007']) {
+                AGENT.addTool({ ...SOME_TOOL_SPEC, name }, async () => name)
+            }
+
+            assert.deepStrictEqual(listedNames(), ['2', '10', 'b', 'a', '007'])
+            assert.deepStrictEqual(listedBedrockNames(), ['2', '10', 'b', 'a', '007'])
+        })
+
+        for (const name of SPECIAL_NAMES) {
+            it(`should list, run and remove a tool named ${name}`, async () => {
+                AGENT.addTool({ ...SOME_TOOL_SPEC, name: 'before' }, async () => 'before')
+                AGENT.addTool({ ...SOME_TOOL_SPEC, name }, async () => name)
+                AGENT.addTool({ ...SOME_TOOL_SPEC, name: 'after' }, async () => 'after')
+
+                assert.deepStrictEqual(listedNames(), ['before', name, 'after'])
+                assert.deepStrictEqual(listedBedrockNames(), ['before', name, 'after'])
+                assert.strictEqual(await AGENT.runTool(name, INPUT), name)
+
+                AGENT.removeTool(name)
+
+                assert.deepStrictEqual(listedNames(), ['before', 'after'])
+                assert.deepStrictEqual(listedBedrockNames(), ['before', 'after'])
+                await assert.rejects(AGENT.runTool(name, INPUT), { message: `Tool ${name} not found` })
+                assert.strictEqual(await AGENT.runTool('before', INPUT), 'before')
+                assert.strictEqual(await AGENT.runTool('after', INPUT), 'after')
+            })
+
+            it(`should not find a tool named ${name} that was never added`, async () => {
+                AGENT.addTool(SOME_TOOL_SPEC, SOME_TOOL_HANDLER)
+
+                await assert.rejects(AGENT.runTool(name, INPUT), { message: `Tool ${name} not found` })
+                assert.deepStrictEqual(listedNames(), [SOME_TOOL_SPEC.name])
+                assert.strictEqual(await AGENT.runTool(SOME_TOOL_SPEC.name, INPUT), true)
+            })
+        }
+
+        it('should not find tool record fields as tools after a tool named __proto__ is added', async () => {
+            AGENT.addTool({ ...SOME_TOOL_SPEC, name: '__proto__' }, async () => '__proto__')
+
+            for (const name of ['name', 'description', 'inputSchema', 'validate', 'invoke']) {
+                await assert.rejects(AGENT.runTool(name, INPUT), { message: `Tool ${name} not found` })
+            }
+        })
+    })
 })
