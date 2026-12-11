@@ -10,6 +10,7 @@ import mockFs from 'mock-fs'
 import { HttpsProxyAgent } from 'hpagent'
 import { ProxyConfigManager } from './experimentalProxyUtil'
 import * as certificatesReaders from './certificatesReaders'
+import * as windowsProxySettings from './getProxySettings/getWindowsProxySettings'
 import { Telemetry } from '../../../server-interface'
 import forge from 'node-forge'
 import * as tls from 'node:tls'
@@ -132,6 +133,14 @@ describe('ProxyConfigManager', function () {
 
             const proxyUrl = proxyManager.getProxyUrlFromEnv()
             assert.strictEqual(proxyUrl, 'http://valid.example.com')
+        })
+
+        it('should not log the value of an invalid proxy URL', () => {
+            const warn = sinon.stub(console, 'warn')
+            process.env.HTTPS_PROXY = 'http://alice:s3cret@proxy example.com:8080'
+
+            assert.strictEqual(proxyManager.getProxyUrlFromEnv(), undefined)
+            sinon.assert.calledOnceWithExactly(warn, 'Invalid proxy URL in HTTPS_PROXY')
         })
     })
 
@@ -304,6 +313,49 @@ describe('ProxyConfigManager', function () {
                     },
                 })
             )
+        })
+
+        it('should use proxy credentials but leave them out of the metric', () => {
+            process.env.HTTPS_PROXY = 'http://alice:s3cret@proxy.example.com:8080'
+            const agent = proxyManager.createSecureAgent()
+
+            assert(agent instanceof HttpsProxyAgent)
+            // @ts-ignore
+            assert.strictEqual(agent.proxy.username, 'alice')
+            // @ts-ignore
+            assert.strictEqual(agent.proxy.password, 's3cret')
+            sinon.assert.calledOnceWithExactly(telemetryStub.emitMetric as sinon.SinonStub, {
+                name: 'runtime_httpProxyConfiguration',
+                result: 'Succeeded',
+                data: {
+                    proxyMode: 'Explicit',
+                    proxyUrl: 'http://proxy.example.com:8080',
+                    certificatesNumber: 3 + validTlsRootCertificates.length,
+                },
+            })
+        })
+
+        it('should not send part of a password as the proxy host in the metric', () => {
+            process.env.HTTPS_PROXY = 'http://alice:P@ssw0rd#1@proxy.example.com:8080'
+            proxyManager.createSecureAgent()
+
+            const metric = (telemetryStub.emitMetric as sinon.SinonStub).getCall(0).args[0]
+            assert.strictEqual(metric.data.proxyUrl, '<redacted proxy URL>')
+        })
+
+        it('should leave system proxy credentials out of the metric', () => {
+            sinon.stub(process, 'platform').value('win32')
+            sinon
+                .stub(windowsProxySettings, 'getWindowsSystemProxy')
+                .returns({ proxyUrl: 'http://bob:s3cret@sys-proxy.example.com:3128', noProxy: [] })
+            const agent = proxyManager.createSecureAgent()
+
+            assert(agent instanceof HttpsProxyAgent)
+            // @ts-ignore
+            assert.strictEqual(agent.proxy.password, 's3cret')
+            const metric = (telemetryStub.emitMetric as sinon.SinonStub).getCall(0).args[0]
+            assert.strictEqual(metric.data.proxyMode, 'AutoDetect')
+            assert.strictEqual(metric.data.proxyUrl, 'http://sys-proxy.example.com:3128')
         })
     })
 })

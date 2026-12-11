@@ -37,11 +37,17 @@ import {
     CheckDiagnosticsParams,
     OpenWorkspaceFileParams,
     getSupplementalContextRequestType,
+    ListProfilesParams,
+    UpdateProfileParams,
 } from '../protocol'
 import { ProposedFeatures, createConnection } from 'vscode-languageserver/node'
 import {
+    decryptGetIamCredentialParamsWithKey,
+    decryptMfaCodeResultWithKey,
+    decryptUpdateProfileParamsWithKey,
     encryptIamResultWithKey,
     EncryptionInitialization,
+    encryptListProfilesResultWithKey,
     encryptObjectWithKey,
     encryptSsoResultWithKey,
     readEncryptionDetails,
@@ -79,6 +85,7 @@ import { mkdirSync, existsSync, readFileSync } from 'fs'
 import { access, readdir, readFile, rm, stat, copyFile, writeFile, appendFile, mkdir } from 'fs/promises'
 import * as os from 'os'
 import * as path from 'path'
+import { createTempDirPathGetter } from './util/standalone/tempDir'
 import { LspRouter } from './lsp/router/lspRouter'
 import { LspServer } from './lsp/router/lspServer'
 import { BaseChat } from './chat/baseChat'
@@ -98,10 +105,22 @@ import { writeSync } from 'fs'
 import { format } from 'util'
 import { editCompletionRequestType } from '../protocol/editCompletions'
 import { createCheckedFileOperations } from './util/standalone/checkedFileOperations'
+import { URI } from 'vscode-uri'
 
 // Honor shared aws config file
 if (checkAWSConfigFile()) {
     process.env.AWS_SDK_LOAD_CONFIG = '1'
+}
+
+// The decoded path of a URI, as servers read it with vscode-uri, without dot segments.
+// Strict parsing throws for a URI without a scheme, so a plain file path is never read as a file URI.
+function getComparableUriPath(uri: string): string {
+    let uriPath = URI.parse(uri, true).path
+    if (process.platform === 'win32') {
+        // Backslashes are path separators on Windows
+        uriPath = uriPath.replace(/\\/g, '/')
+    }
+    return path.posix.normalize(uriPath)
 }
 
 // Set up crash monitoring to emit telemetry before process exits
@@ -238,16 +257,16 @@ export const standalone = (props: RuntimeProps) => {
             getAllTextDocuments: async () => documents.all(),
             // Get all workspace folders and return the workspace folder that contains the uri
             getWorkspaceFolder: uri => {
-                const fileUrl = new URL(uri)
-                const normalizedFileUri = fileUrl.pathname || ''
+                const filePath = getComparableUriPath(uri)
 
                 const folders = lspRouter.getAllWorkspaceFolders()
                 if (!folders || folders.length === 0) return undefined
 
                 for (const folder of folders) {
-                    const folderUrl = new URL(folder.uri)
-                    const normalizedFolderUri = folderUrl.pathname || ''
-                    if (normalizedFileUri.startsWith(normalizedFolderUri)) {
+                    const folderPath = getComparableUriPath(folder.uri)
+                    // Match on whole path segments, so /ws does not contain /ws-other
+                    const folderPrefix = folderPath.endsWith('/') ? folderPath : `${folderPath}/`
+                    if (`${filePath}/`.startsWith(folderPrefix)) {
                         return folder
                     }
                 }
@@ -272,12 +291,8 @@ export const standalone = (props: RuntimeProps) => {
                         .catch(() => false),
                 getFileSize: path => stat(path),
                 getServerDataDirPath: serverName => getServerDataDirPath(serverName, lspRouter.clientInitializeParams),
-                getTempDirPath: () =>
-                    path.join(
-                        // https://github.com/aws/aws-toolkit-vscode/issues/240
-                        os.type() === 'Darwin' ? '/tmp' : os.tmpdir(),
-                        'aws-language-servers'
-                    ),
+                // `logging` is declared later in this function; the arrow defers the read past its TDZ.
+                getTempDirPath: createTempDirPathGetter({ warn: message => logging.warn(message) }),
                 getUserHomeDir: () => os.homedir(),
                 readdir: path => readdir(path, { withFileTypes: true }),
                 readFile: (path, options?) =>
@@ -314,8 +329,27 @@ export const standalone = (props: RuntimeProps) => {
         }
 
         const identityManagement: IdentityManagement = {
-            onListProfiles: handler => lspConnection.onRequest(listProfilesRequestType, handler),
-            onUpdateProfile: handler => lspConnection.onRequest(updateProfileRequestType, handler),
+            onListProfiles: handler =>
+                lspConnection.onRequest(
+                    listProfilesRequestType,
+                    async (params: ListProfilesParams, token: CancellationToken) => {
+                        const result = await handler(params, token)
+                        if (result && !(result instanceof Error) && encryptionKey) {
+                            return encryptListProfilesResultWithKey(result, encryptionKey)
+                        }
+                        return result
+                    }
+                ),
+            onUpdateProfile: handler =>
+                lspConnection.onRequest(
+                    updateProfileRequestType,
+                    async (params: UpdateProfileParams, token: CancellationToken) => {
+                        if (encryptionKey) {
+                            params = await decryptUpdateProfileParamsWithKey(params, encryptionKey)
+                        }
+                        return handler(params, token)
+                    }
+                ),
             onGetSsoToken: handler =>
                 lspConnection.onRequest(
                     getSsoTokenRequestType,
@@ -331,6 +365,9 @@ export const standalone = (props: RuntimeProps) => {
                 lspConnection.onRequest(
                     getIamCredentialRequestType,
                     async (params: GetIamCredentialParams, token: CancellationToken) => {
+                        if (encryptionKey) {
+                            params = await decryptGetIamCredentialParamsWithKey(params, encryptionKey)
+                        }
                         let result = await handler(params, token)
                         if (result && !(result instanceof Error) && encryptionKey) {
                             result = await encryptIamResultWithKey(result, encryptionKey)
@@ -342,7 +379,13 @@ export const standalone = (props: RuntimeProps) => {
             onInvalidateStsCredential: handler => lspConnection.onRequest(invalidateStsCredentialRequestType, handler),
             sendSsoTokenChanged: params => lspConnection.sendNotification(ssoTokenChangedRequestType, params),
             sendStsCredentialChanged: params => lspConnection.sendNotification(stsCredentialChangedRequestType, params),
-            sendGetMfaCode: params => lspConnection.sendRequest(getMfaCodeRequestType, params),
+            sendGetMfaCode: async params => {
+                const result = await lspConnection.sendRequest(getMfaCodeRequestType, params)
+                if (result && encryptionKey) {
+                    return decryptMfaCodeResultWithKey(result, encryptionKey)
+                }
+                return result
+            },
         }
 
         const credentialsProvider: CredentialsProvider = auth.getCredentialsProvider()
