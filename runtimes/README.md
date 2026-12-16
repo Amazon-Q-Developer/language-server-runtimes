@@ -329,7 +329,7 @@ export type Agent = {
      */
     addTool: <T extends InferSchema<S['inputSchema']>, S extends ToolSpec, R>(
         spec: S,
-        handler: (input: T, token?: CancellationToken) => Promise<R>,
+        handler: (input: T, token?: CancellationToken, updates?: WritableStream) => Promise<R>,
         toolClassification?: ToolClassification
     ) => void
 
@@ -343,7 +343,7 @@ export type Agent = {
      * @param input The input to the tool
      * @returns The result of the tool execution
      */
-    runTool: (toolName: string, input: any, token?: CancellationToken) => Promise<any>
+    runTool: (toolName: string, input: any, token?: CancellationToken, updates?: WritableStream) => Promise<any>
 
     /**
      * Get the list of tools in the local tool repository.
@@ -351,6 +351,24 @@ export type Agent = {
      * @returns The tool repository in the requested output format
      */
     getTools: <T extends GetToolsOptions>(options?: T) => T extends { format: 'bedrock' } ? BedrockTools : Tools
+
+    /**
+     * Remove a tool and its classification from the local tool repository.
+     * @param toolName The name of the tool to remove
+     */
+    removeTool: (toolName: string) => void
+
+    /**
+     * Get the names of the registered tools classified as `BuiltIn` or `BuiltInCanWrite`.
+     * @returns A new array of built-in tool names
+     */
+    getBuiltInToolNames: () => string[]
+
+    /**
+     * Get the names of the registered tools classified as `BuiltInCanWrite`.
+     * @returns A new array of built-in write tool names
+     */
+    getBuiltInWriteToolNames: () => string[]
 }
 ```
 
@@ -515,7 +533,7 @@ Clients must encrypt these fields the same way, and the runtime decrypts them be
 
 The three profile setting names are matched case-insensitively, so `AWS_SECRET_ACCESS_KEY` is covered too. Other settings, such as `credential_process`, are not encrypted. A field that is left out, `null` or empty needs no encryption, so updateProfile can still delete a setting.
 
-If one of these fields in an updateProfile or getIamCredential request is not encrypted with the session key, the runtime fails the request with `E_ENCRYPTION_REQUIRED` without calling the server. If the `code` in a getMfaCode result is not, the runtime rejects the server's `sendGetMfaCode` call with `E_ENCRYPTION_REQUIRED`; the client gets no error for its response. The runtime also uses `E_ENCRYPTION_REQUIRED` for shapes it cannot check: it fails a listProfiles request whose result has a `profiles` that is not an array, or a profile or `settings` that is not an object; it fails an updateProfile request whose `profile.settings` is not an object, and a getIamCredential request whose `options` or `options.credentialOverride` is not an object; and it rejects `sendGetMfaCode` when the getMfaCode result is not an object.
+If one of these fields in an updateProfile or getIamCredential request is not a JWE of a string made with the session key, the runtime fails the request with `E_ENCRYPTION_REQUIRED` without calling the server. If the `code` in a getMfaCode result is not, the runtime rejects the server's `sendGetMfaCode` call with `E_ENCRYPTION_REQUIRED`; the client gets no error for its response. The runtime also uses `E_ENCRYPTION_REQUIRED` for shapes it cannot check: it fails a listProfiles request whose result has a `profiles` that is not an array, or a profile or `settings` that is not a plain object; it fails an updateProfile request whose `profile.settings` is not a plain object, and a getIamCredential request whose `options` or `options.credentialOverride` is not a plain object; and it rejects `sendGetMfaCode` when the getMfaCode result is present and is not a plain object.
 
 ### WebWorker
 

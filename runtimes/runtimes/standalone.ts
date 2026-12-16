@@ -328,6 +328,8 @@ export const standalone = (props: RuntimeProps) => {
             chat = new BaseChat(lspConnection)
         }
 
+        // `logging` is declared later in this function; the arrow defers the read past its TDZ.
+        const decryptionLogging = { warn: (message: string) => logging.warn(message) }
         const identityManagement: IdentityManagement = {
             onListProfiles: handler =>
                 lspConnection.onRequest(
@@ -345,7 +347,7 @@ export const standalone = (props: RuntimeProps) => {
                     updateProfileRequestType,
                     async (params: UpdateProfileParams, token: CancellationToken) => {
                         if (encryptionKey) {
-                            params = await decryptUpdateProfileParamsWithKey(params, encryptionKey)
+                            params = await decryptUpdateProfileParamsWithKey(params, encryptionKey, decryptionLogging)
                         }
                         return handler(params, token)
                     }
@@ -366,7 +368,11 @@ export const standalone = (props: RuntimeProps) => {
                     getIamCredentialRequestType,
                     async (params: GetIamCredentialParams, token: CancellationToken) => {
                         if (encryptionKey) {
-                            params = await decryptGetIamCredentialParamsWithKey(params, encryptionKey)
+                            params = await decryptGetIamCredentialParamsWithKey(
+                                params,
+                                encryptionKey,
+                                decryptionLogging
+                            )
                         }
                         let result = await handler(params, token)
                         if (result && !(result instanceof Error) && encryptionKey) {
@@ -382,7 +388,7 @@ export const standalone = (props: RuntimeProps) => {
             sendGetMfaCode: async params => {
                 const result = await lspConnection.sendRequest(getMfaCodeRequestType, params)
                 if (result && encryptionKey) {
-                    return decryptMfaCodeResultWithKey(result, encryptionKey)
+                    return decryptMfaCodeResultWithKey(result, encryptionKey, decryptionLogging)
                 }
                 return result
             },

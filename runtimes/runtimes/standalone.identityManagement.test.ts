@@ -295,6 +295,46 @@ describe('standalone IdentityManagement secrets', () => {
             )
             sinon.assert.notCalled(handler)
         })
+
+        it('logs why a secret could not be decrypted, without the secret', async () => {
+            const otherKey = randomBytes(32).toString('base64')
+            const wrongKeySecret = await authEncryptionModule.encryptObjectWithKey('secret-access-key', otherKey)
+            const warn = sinon.stub(features.logging, 'warn')
+            features.identityManagement.onUpdateProfile(sinon.stub().resolves({}))
+            features.identityManagement.onGetIamCredential(sinon.stub().resolves(null))
+            ;(stubConnection.sendRequest as sinon.SinonStub).resolves({ code: wrongKeySecret, mfaSerial: 'serial' })
+
+            await assert.rejects(
+                getRequestHandler(updateProfileRequestType.method)(
+                    { profile: iamProfile({ aws_secret_access_key: wrongKeySecret }) },
+                    token
+                ),
+                isEncryptionRequiredError
+            )
+            await assert.rejects(
+                getRequestHandler(getIamCredentialRequestType.method)(
+                    {
+                        profileName: 'iam',
+                        options: { credentialOverride: { accessKeyId: wrongKeySecret, secretAccessKey: '' } },
+                    },
+                    token
+                ),
+                isEncryptionRequiredError
+            )
+            await assert.rejects(
+                features.identityManagement.sendGetMfaCode({ profileName: 'iam' }),
+                isEncryptionRequiredError
+            )
+
+            assert.deepStrictEqual(
+                warn.getCalls().map(call => call.args[0]),
+                [
+                    'Runtime: Profile setting aws_secret_access_key could not be decrypted (ERR_JWE_DECRYPTION_FAILED)',
+                    'Runtime: Credential override accessKeyId could not be decrypted (ERR_JWE_DECRYPTION_FAILED)',
+                    'Runtime: MFA code could not be decrypted (ERR_JWE_DECRYPTION_FAILED)',
+                ]
+            )
+        })
     })
 
     describe('without encryption', () => {

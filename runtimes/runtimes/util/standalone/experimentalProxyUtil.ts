@@ -241,7 +241,8 @@ export class ProxyConfigManager {
                 'AutoDetect' – os‑proxy-config result
                 'NoProxy'– no proxy at all
     @param certs Number of CA certs injected into the Agent
-    @param proxyUrl   The proxy URL (if any) – omitted for Transparent / Failure; sent without credentials
+    @param proxyUrl   The proxy URL (if any) – omitted for Transparent / Failure; sent as scheme, host and port only,
+                or a placeholder when no host can be read safely (see redactProxyUrl)
     @param ok    Whether the operation succeeded (true | false)
     */
     private emitProxyMetric(

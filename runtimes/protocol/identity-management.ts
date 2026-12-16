@@ -139,6 +139,7 @@ export interface ListProfilesResult {
 }
 
 // Potential error codes: E_UNKNOWN | E_TIMEOUT | E_RUNTIME_NOT_SUPPORTED | E_CANNOT_READ_SHARED_CONFIG
+//   E_ENCRYPTION_REQUIRED (when encryption is enabled, see README Encryption)
 export const listProfilesRequestType = new ProtocolRequestType<
     ListProfilesParams,
     ListProfilesResult,
@@ -304,6 +305,7 @@ export interface GetIamCredentialResult {
     updateCredentialsParams: UpdateCredentialsParams
 }
 
+// With encryption enabled, can fail with E_ENCRYPTION_REQUIRED, see README Encryption
 export const getIamCredentialRequestType = new ProtocolRequestType<
     GetIamCredentialParams,
     GetIamCredentialResult,
@@ -323,6 +325,9 @@ export interface GetMfaCodeResult {
     mfaSerial: string
 }
 
+// With encryption enabled, the runtime rejects the server's sendGetMfaCode call with E_ENCRYPTION_REQUIRED when a
+// result is present and is not a plain object, or its code is not a JWE of a string made with the session key, see
+// README Encryption
 export const getMfaCodeRequestType = new ProtocolRequestType<
     GetMfaCodeParams,
     GetMfaCodeResult,

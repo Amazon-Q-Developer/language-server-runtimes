@@ -63,15 +63,15 @@ describe('getMacSystemProxy', () => {
             )
         })
 
-        it('logs only the scheme and host of a PAC URL', () => {
+        it('logs only the scheme, host and port of a PAC URL', () => {
             sinon.stub(console, 'warn')
             stubScutil({
                 ProxyAutoConfigEnable: '1',
-                ProxyAutoConfigURLString: 'https://alice:s3cret@pac.example.com/proxy.pac?token=abc123',
+                ProxyAutoConfigURLString: 'https://alice:s3cret@pac.example.com:8443/proxy.pac?token=abc123',
             })
 
             assert.strictEqual(getMacSystemProxy(), undefined)
-            sinon.assert.calledWith(debug, 'PAC URL detected: https://pac.example.com')
+            sinon.assert.calledWith(debug, 'PAC URL detected: https://pac.example.com:8443')
             assertNotLogged('s3cret')
             assertNotLogged('abc123')
         })

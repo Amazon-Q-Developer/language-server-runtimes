@@ -268,9 +268,9 @@ export class Auth {
 
     /**
      * Returns the credentials of an update request. With a session key, a request with data must have `encrypted`
-     * set to true and data that is a JWE made with the key. Any other request with data fails with
-     * E_ENCRYPTION_REQUIRED before the stored credentials change. A request without data fails as invalid
-     * credentials, which clears them: Amazon Q for Eclipse sends one when its token expires.
+     * set to true and data that is a compact JWE with `alg: 'dir'` and `enc: 'A256GCM'`, made with the key. Any other
+     * request with data fails with E_ENCRYPTION_REQUIRED before the stored credentials change. A request without data
+     * fails as invalid credentials, which clears them: Amazon Q for Eclipse sends one when its token expires.
      */
     private async getRequestCredentials<T>(request: UpdateCredentialsParams): Promise<T> {
         if (!this.key) {

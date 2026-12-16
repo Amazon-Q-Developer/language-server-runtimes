@@ -92,7 +92,7 @@ describe('createTempDirPathGetter', () => {
             })
         }
 
-        it('creates the directory with mode 0o700 regardless of the umask', () => {
+        it('creates the directory with mode 0o700 under a permissive umask (0)', () => {
             const previousUmask = process.umask(0)
             try {
                 assert.strictEqual(getTempDirPath(), userDir)
@@ -145,10 +145,7 @@ describe('createTempDirPathGetter', () => {
 
                 assert.strictEqual(getTempDirPath(), userDir)
                 assert.strictEqual(modeOf(userDir), 0o700)
-                sinon.assert.calledOnceWithExactly(
-                    warn,
-                    `Removed group and other access from temp directory ${userDir}`
-                )
+                sinon.assert.calledOnceWithExactly(warn, `Set mode 700 on temp directory ${userDir}`)
             })
         }
 

@@ -732,7 +732,7 @@ describe('Auth', () => {
             assert.deepStrictEqual(warnings, [])
         })
 
-        it('Rejects plaintext credentials unless the encrypted flag is true', async () => {
+        it('Rejects plaintext credentials whatever the encrypted flag is', async () => {
             const requests = [
                 { name: 'IAM', send: authHandlers.iamUpdateHandler, data: plainIam },
                 { name: 'bearer', send: authHandlers.bearerUpdateHandler, data: plainBearer },
@@ -760,7 +760,7 @@ describe('Auth', () => {
             assert.deepStrictEqual(warnings, Array(sent).fill(notEncryptedLog))
         })
 
-        it('Rejects data that is not a JWE made with the session key', async () => {
+        it('Rejects data without encrypted: true, or that is not a dir/A256GCM JWE of claims made with the session key', async () => {
             const jwe = await encryptCredentials(plainBearer)
             const notEncrypted = /^Credentials must be encrypted$/
             const notDecrypted = /^Credentials could not be decrypted$/
@@ -836,7 +836,7 @@ describe('Auth', () => {
             assertStoredCredentialsKept()
         })
 
-        it('Rejects a JWE made with the session key that has no data member', async () => {
+        it('Rejects a JWE made with the session key whose data member is missing or falsy', async () => {
             const payloads = [
                 ...[{}, { ...plainBearer }, { ...plainIam }, { Data: plainBearer }],
                 ...[{ data: null }, { data: 0 }, { data: false }, { data: '' }],
