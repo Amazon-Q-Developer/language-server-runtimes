@@ -21,7 +21,7 @@ jobs:
     steps:
       # The "release" step invokes on every merge to 'main' branch
       # and collects pending changes in pending release PR.
-      - uses: googleapis/release-please-action@5c625bfb5d1ff62eadeeb3772007f7f66fdcf071 # v4.4.1
+      - uses: googleapis/release-please-action@668c1de704f17c706ec89857d41bc761a4835d9a # v5.0.2
         id: release
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
