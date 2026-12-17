@@ -22,6 +22,7 @@ import {
     GetIamCredentialParams,
     GetMfaCodeResult,
     ListProfilesResult,
+    Profile,
     ProfileKind,
     UpdateProfileParams,
 } from '../../../protocol'
@@ -685,6 +686,136 @@ describe('identity management encryption', () => {
                     decryptMfaCodeResultWithKey(result as unknown as GetMfaCodeResult, key),
                     isEncryptionRequiredErrorWithout('123456')
                 )
+            }
+        })
+    })
+
+    describe('logging of decryption failures', () => {
+        const secret = 'logged-secret-value'
+        type Decrypt = (value: unknown, logging?: { warn: (message: string) => void }) => Promise<unknown>
+        const decryptors: [string, Decrypt][] = [
+            [
+                'Profile setting aws_secret_access_key',
+                (value, logging) =>
+                    decryptUpdateProfileParamsWithKey(
+                        {
+                            profile: {
+                                kinds: [ProfileKind.IamCredentialsProfile],
+                                name: 'iam',
+                                settings: { aws_secret_access_key: value as string },
+                            },
+                        },
+                        key,
+                        logging
+                    ),
+            ],
+            [
+                'Credential override secretAccessKey',
+                (value, logging) =>
+                    decryptGetIamCredentialParamsWithKey(
+                        {
+                            profileName: 'iam',
+                            options: { credentialOverride: { secretAccessKey: value } },
+                        } as unknown as GetIamCredentialParams,
+                        key,
+                        logging
+                    ),
+            ],
+            [
+                'MFA code',
+                (value, logging) =>
+                    decryptMfaCodeResultWithKey({ code: value as string, mfaSerial: 'serial' }, key, logging),
+            ],
+        ]
+
+        async function encryptBytes(bytes: string, withKey: string): Promise<string> {
+            return new CompactEncrypt(new TextEncoder().encode(bytes))
+                .setProtectedHeader({ alg: 'dir', enc: 'A256GCM' })
+                .encrypt(Buffer.from(withKey, 'base64'))
+        }
+
+        it('logs the cause, never the value, when a secret cannot be decrypted', async () => {
+            const changedCiphertext = (await rejectedTokens(secret)).find(([name]) => name.includes('ciphertext'))
+            assert.ok(changedCiphertext, 'rejectedTokens has no changed ciphertext')
+            const cases: [string, string, string][] = [
+                ['another key', await encryptObjectWithKey(secret, otherKey), 'ERR_JWE_DECRYPTION_FAILED'],
+                ['a changed ciphertext', changedCiphertext[1], 'ERR_JWE_DECRYPTION_FAILED'],
+                [
+                    'a payload that is not a string',
+                    await encryptObjectWithKey({ secret }, key),
+                    'payload is not a string',
+                ],
+                ['a payload that is not JSON', await encryptBytes(secret, key), 'payload is not JSON'],
+            ]
+            for (const [description, decrypt] of decryptors) {
+                for (const [name, token, cause] of cases) {
+                    const warn = sinon.stub()
+
+                    await assert.rejects(decrypt(token, { warn }), isEncryptionRequiredErrorWithout(secret), name)
+
+                    sinon.assert.calledOnceWithExactly(
+                        warn,
+                        `Runtime: ${description} could not be decrypted (${cause})`
+                    )
+                }
+            }
+        })
+
+        it('logs nothing for a value that is not a JWE or that decrypts', async () => {
+            for (const [description, decrypt] of decryptors) {
+                const warn = sinon.stub()
+
+                await assert.rejects(decrypt(secret, { warn }), isEncryptionRequiredError, description)
+                await decrypt(await encryptObjectWithKey(secret, key), { warn })
+
+                sinon.assert.notCalled(warn)
+            }
+        })
+
+        it('still fails with E_ENCRYPTION_REQUIRED when logging throws', async () => {
+            const token = await encryptObjectWithKey(secret, otherKey)
+            for (const [description, decrypt] of decryptors) {
+                const warn = sinon.stub().throws(new Error('logging failed'))
+
+                await assert.rejects(decrypt(token, { warn }), isEncryptionRequiredError, description)
+                await assert.rejects(decrypt(token), isEncryptionRequiredError, description)
+            }
+        })
+    })
+
+    describe('profile setting classification', () => {
+        it('encrypts exactly the IAM credential settings among all profile settings', async () => {
+            // Every key of Profile['settings']; the type check fails here when a setting is added or removed
+            const allSettings: Required<NonNullable<Profile['settings']>> = {
+                region: 'region',
+                sso_session: 'sso_session',
+                aws_access_key_id: 'aws_access_key_id',
+                aws_secret_access_key: 'aws_secret_access_key',
+                aws_session_token: 'aws_session_token',
+                role_arn: 'role_arn',
+                role_session_name: 'role_session_name',
+                credential_process: 'credential_process',
+                credential_source: 'credential_source',
+                source_profile: 'source_profile',
+                mfa_serial: 'mfa_serial',
+                external_id: 'external_id',
+                credential_cache: 'credential_cache',
+                credential_cache_location: 'credential_cache_location',
+            }
+
+            const encrypted = await encryptListProfilesResultWithKey(
+                {
+                    profiles: [{ kinds: [ProfileKind.IamCredentialsProfile], name: 'all', settings: allSettings }],
+                    ssoSessions: [],
+                },
+                key
+            )
+
+            const settings = encrypted.profiles[0].settings as Record<string, string>
+            const encryptedNames = Object.keys(settings).filter(name => settings[name] !== name)
+            assert.deepStrictEqual(encryptedNames, ['aws_access_key_id', 'aws_secret_access_key', 'aws_session_token'])
+            for (const name of encryptedNames) {
+                assert.strictEqual(await decryptObjectWithKey(settings[name], key), name)
             }
         })
     })

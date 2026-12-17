@@ -25,9 +25,9 @@ function directoryOpenFlags(): number | undefined {
     return O_DIRECTORY && O_NOFOLLOW ? O_RDONLY | O_DIRECTORY | O_NOFOLLOW : undefined
 }
 
-// Creates `dir` with mode 0o700 if it is missing, and removes read and search access of group and others from an
-// existing one. Returns why `dir` can't be used, or undefined once it is a directory owned by `uid` that only its owner
-// can access.
+// Creates `dir` and any missing parents with mode 0o700, less the umask, if it is missing, and sets the mode of an
+// existing one to 0o700 if group or others can read or search it. Returns why `dir` can't be used, or undefined once it
+// is a directory owned by `uid` that group and others can't access.
 function ensurePrivateDirectory(
     dir: string,
     flags: number,
@@ -54,7 +54,7 @@ function ensurePrivateDirectory(
         if ((stats.mode & 0o022) !== 0) return `writable by group or others, mode ${(stats.mode & 0o777).toString(8)}`
         if ((stats.mode & 0o055) !== 0) {
             fchmodSync(fd, 0o700)
-            warn(logging, `Removed group and other access from temp directory ${dir}`)
+            warn(logging, `Set mode 700 on temp directory ${dir}`)
         }
         return undefined
     } catch (error) {
@@ -102,14 +102,19 @@ function isUnchanged(created: CreatedDirectory): boolean {
 /**
  * Creates the `workspace.fs.getTempDirPath` implementation of the standalone runtime.
  *
- * Windows: `%TEMP%\aws-language-servers`, which is per-user. It is neither created nor checked.
- * Other platforms: `<os.tmpdir()>/aws-language-servers-<euid>`, created with mode 0o700 and checked on every call.
- * Read and search access of group and others is removed from an existing directory. A symlink, a non-directory, a
- * directory owned by another user, and a directory that group or others can write (they may have added entries) are
- * refused: the call then logs a warning and returns a new private directory from `mkdtemp`
+ * Windows: `<os.tmpdir()>\aws-language-servers`. `os.tmpdir()` is normally the per-user `%TEMP%`. The directory is
+ * neither created nor checked.
+ * Other platforms: `<os.tmpdir()>/aws-language-servers-<euid>`, created with any missing parents with mode 0o700, less
+ * the umask, and checked on every call. An existing directory that group or others can read or search gets mode 0o700.
+ * A symlink, a non-directory, a directory owned by another user, and a directory that group or others can write (they
+ * may have added entries) are refused: the call then logs a warning and returns a new private directory from `mkdtemp`
  * (`aws-language-servers-<euid>-XXXXXX`), which later calls reuse while it is unchanged.
  * The checks hold at the time of the call. They rely on `os.tmpdir()` being sticky or private to the user, since
  * anyone who can rename entries in it can swap the directory afterwards.
+ *
+ * On macOS `os.tmpdir()` is the per-user `$TMPDIR` under `/var/folders`. Docker Desktop now shares `/var/folders` with
+ * containers by default, so the `/tmp` workaround for aws/aws-toolkit-vscode#240 is no longer needed. The path is
+ * long, so a consumer that needs a short path, such as for a Unix socket, should use another directory.
  *
  * @throws The `mkdtemp` error, with the reason for the new directory added to its message, when no private directory
  * can be created in `os.tmpdir()`.

@@ -620,4 +620,32 @@ describe('Agent Tools', () => {
             })
         }
     })
+
+    it('should list the same schema and description that it read once, when they are getters', async () => {
+        const schemas = [
+            { type: 'object', properties: { a: { type: 'string' } }, required: ['a'] },
+            { type: 'object', properties: { b: { type: 'string' } }, required: ['b'] },
+        ] as const
+        const descriptions = ['first', 'second']
+        let schemaReads = 0
+        let descriptionReads = 0
+        const spec: any = {
+            name: 'getter_tool',
+            get description() {
+                return descriptions[Math.min(descriptionReads++, 1)]
+            },
+            get inputSchema() {
+                return schemas[Math.min(schemaReads++, 1)]
+            },
+        }
+
+        AGENT.addTool(spec, async () => 'ok')
+
+        const listed = AGENT.getTools().find(tool => tool.name === 'getter_tool')
+        assert.ok(listed)
+        assert.strictEqual(listed.description, 'first')
+        assert.deepStrictEqual(listed.inputSchema, schemas[0])
+        assert.strictEqual(await AGENT.runTool('getter_tool', { a: 'x' }), 'ok')
+        await assert.rejects(AGENT.runTool('getter_tool', { b: 'x' }))
+    })
 })

@@ -35,9 +35,12 @@ export const newAgent = (): Agent => {
             handler: (input: T, token?: CancellationToken) => Promise<any>,
             toolClassification?: ToolClassification
         ) => {
-            // Read and convert once, so the name that is checked is the name that is stored
+            // Read each field once, so the name that is checked is the name that is stored and the schema
+            // that is compiled is the schema that is listed
             const name = String(spec.name)
-            const validator = ajv.compile(spec.inputSchema)
+            const description = spec.description
+            const inputSchema = spec.inputSchema
+            const validator = ajv.compile(inputSchema)
             const tool = {
                 validate: (input: InferSchema<S['inputSchema']>) => {
                     const isValid = validator(input)
@@ -45,8 +48,8 @@ export const newAgent = (): Agent => {
                 },
                 invoke: handler,
                 name,
-                description: spec.description,
-                inputSchema: spec.inputSchema,
+                description,
+                inputSchema,
                 classification: toolClassification,
             }
 
