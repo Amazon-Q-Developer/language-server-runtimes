@@ -35,6 +35,18 @@ export type Workspace = {
         exists: (path: string) => Promise<boolean>
         getFileSize: (path: string) => Promise<{ size: number }>
         getServerDataDirPath: (serverName: string) => string
+        /**
+         * Returns a directory for temporary files.
+         *
+         * In the standalone runtime on macOS and Linux, the directory exists and only the current user can access it
+         * when the call returns, provided `os.tmpdir()` is sticky or private to the user. On Windows it is inside
+         * `os.tmpdir()` (`%TEMP%`, per-user by default), and it is not created or checked. The path can change between
+         * calls. On macOS it is long, so use another directory when you need a short path, such as for a Unix socket.
+         *
+         * Call it right before use, create your own subdirectory in it (preferably with `mkdtemp`), and don't delete
+         * or recreate the returned directory.
+         * @throws When no private directory can be created.
+         */
         getTempDirPath: () => string
         getUserHomeDir: () => string
         /**

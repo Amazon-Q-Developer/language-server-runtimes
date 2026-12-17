@@ -120,12 +120,17 @@ export enum ToolClassification {
 
 export type Agent = {
     /**
-     * Add a tool to the local tool repository. Tools with the same name will be overwritten.
+     * Add a tool to the local tool repository. A tool with the same name is replaced, together with
+     * its classification.
+     *
+     * Throws an error, and keeps the registered tool, if a built-in tool with the same name is
+     * registered and the new tool is not classified as built-in.
      *
      * Tools should be called using `runTool`.
      *
      * @param spec Tool Specification
      * @param handler The async method to execute when the tool is called
+     * @param toolClassification The classification of the tool. Built-in tools are `BuiltIn` or `BuiltInCanWrite`
      */
     addTool: <T extends InferSchema<S['inputSchema']>, S extends ToolSpec, R>(
         spec: S,
@@ -153,20 +158,20 @@ export type Agent = {
     getTools: <T extends GetToolsOptions>(options?: T) => T extends { format: 'bedrock' } ? BedrockTools : Tools
 
     /**
-     * Remove a tool from the local tool repository.
+     * Remove a tool and its classification from the local tool repository.
      * @param toolName The name of the tool to remove
      */
     removeTool: (toolName: string) => void
 
     /**
-     * Get the list of built-in tool names in the local tool repository.
-     * @returns The list of built-in tool names
+     * Get the names of the registered tools classified as `BuiltIn` or `BuiltInCanWrite`.
+     * @returns A new array of built-in tool names
      */
     getBuiltInToolNames: () => string[]
 
     /**
-     * Get the list of built-in write tool names in the local tool repository.
-     * @returns The list of built-in write tool names
+     * Get the names of the registered tools classified as `BuiltInCanWrite`.
+     * @returns A new array of built-in write tool names
      */
     getBuiltInWriteToolNames: () => string[]
 }

@@ -105,9 +105,9 @@ export interface Profile {
     settings?: {
         region?: string
         sso_session?: string
-        aws_access_key_id?: string
-        aws_secret_access_key?: string
-        aws_session_token?: string
+        aws_access_key_id?: string // JWE with the session key when encryption is enabled, see README Encryption
+        aws_secret_access_key?: string // JWE with the session key when encryption is enabled, see README Encryption
+        aws_session_token?: string // JWE with the session key when encryption is enabled, see README Encryption
         role_arn?: string
         role_session_name?: string
         credential_process?: string
@@ -139,6 +139,7 @@ export interface ListProfilesResult {
 }
 
 // Potential error codes: E_UNKNOWN | E_TIMEOUT | E_RUNTIME_NOT_SUPPORTED | E_CANNOT_READ_SHARED_CONFIG
+//   E_ENCRYPTION_REQUIRED (when encryption is enabled, see README Encryption)
 export const listProfilesRequestType = new ProtocolRequestType<
     ListProfilesParams,
     ListProfilesResult,
@@ -174,7 +175,7 @@ export interface UpdateProfileResult {
 
 // Potential error codes: E_UNKNOWN | E_TIMEOUT | E_RUNTIME_NOT_SUPPORTED | E_CANNOT_READ_SHARED_CONFIG
 //   E_CANNOT_WRITE_SHARED_CONFIG | E_CANNOT_CREATE_PROFILE | E_CANNOT_OVERWRITE_PROFILE | E_CANNOT_CREATE_SSO_SESSION
-//   E_CANNOT_OVERWRITE_SSO_SESSION | E_INVALID_PROFILE | E_INVALID_SSO_SESSION
+//   E_CANNOT_OVERWRITE_SSO_SESSION | E_INVALID_PROFILE | E_INVALID_SSO_SESSION | E_ENCRYPTION_REQUIRED
 export const updateProfileRequestType = new ProtocolRequestType<
     UpdateProfileParams,
     UpdateProfileResult,
@@ -277,6 +278,8 @@ export type IamCredentialId = string // Opaque identifier
 export interface GetIamCredentialOptions {
     callStsOnInvalidIamCredential?: boolean
     permissionSet?: string[]
+    // accessKeyId, secretAccessKey and sessionToken are JWEs with the session key when encryption is enabled,
+    // see README Encryption
     credentialOverride?: IamCredentials
 }
 
@@ -302,6 +305,7 @@ export interface GetIamCredentialResult {
     updateCredentialsParams: UpdateCredentialsParams
 }
 
+// With encryption enabled, can fail with E_ENCRYPTION_REQUIRED, see README Encryption
 export const getIamCredentialRequestType = new ProtocolRequestType<
     GetIamCredentialParams,
     GetIamCredentialResult,
@@ -317,10 +321,13 @@ export interface GetMfaCodeParams {
 }
 
 export interface GetMfaCodeResult {
-    code: string
+    code: string // JWE with the session key when encryption is enabled, see README Encryption
     mfaSerial: string
 }
 
+// With encryption enabled, the runtime rejects the server's sendGetMfaCode call with E_ENCRYPTION_REQUIRED when a
+// result is present and is not a plain object, or its code is not a JWE of a string made with the session key, see
+// README Encryption
 export const getMfaCodeRequestType = new ProtocolRequestType<
     GetMfaCodeParams,
     GetMfaCodeResult,

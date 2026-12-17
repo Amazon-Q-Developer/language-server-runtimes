@@ -5,55 +5,66 @@ on:
     branches:
       - main
 
-permissions:
-  id-token: write # Required for OIDC authentication with npm
-  contents: write # to create release commit (google-github-actions/release-please-action)
-  pull-requests: write # to create release PR (google-github-actions/release-please-action)
+permissions: {}
 
 jobs:
   release-please:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write # to create release commit (googleapis/release-please-action)
+      pull-requests: write # to create release PR (googleapis/release-please-action)
+    outputs:
+      releases_created: ${{ steps.release.outputs.releases_created }}
+      chat_client_ui_types_release_created: ${{ steps.release.outputs['chat-client-ui-types--release_created'] }}
+      runtimes_release_created: ${{ steps.release.outputs['runtimes--release_created'] }}
+      types_release_created: ${{ steps.release.outputs['types--release_created'] }}
     steps:
       # The "release" step invokes on every merge to 'main' branch
       # and collects pending changes in pending release PR.
-      - uses: googleapis/release-please-action@v4
+      - uses: googleapis/release-please-action@5c625bfb5d1ff62eadeeb3772007f7f66fdcf071 # v4.4.1
         id: release
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
 
-      # Steps below publish released packages to npm.
-      # They only trigger after release-please PR from previous step is merged to main.
-      - uses: actions/checkout@v4
+  # Publishes released packages to npm.
+  # Only runs after release-please PR from the job above is merged to main.
+  publish:
+    needs: release-please
+    if: ${{ needs.release-please.outputs.releases_created == 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write # Required for OIDC authentication with npm
+      contents: read # to check out the repository
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
           persist-credentials: false
-        if: ${{ fromJson(steps.release.outputs.releases_created) }}
 
+      # When this moves to setup-node v5 or later, add `package-manager-cache: false` (no caching in release builds).
       - name: Setup Nodejs
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '24.x'
           registry-url: 'https://registry.npmjs.org'
           scope: '@aws'
-        if: ${{ fromJson(steps.release.outputs.releases_created) }}
 
       - name: Compile and test packages
         run: |
           npm clean-install
           npm run compile
           npm run test
-        if: ${{ fromJson(steps.release.outputs.releases_created) }}
 
       - name: Publish Chat Client UI Types to npm
         run: npm run pub --workspace chat-client-ui-types
-        if: ${{ steps.release.outputs['chat-client-ui-types--release_created'] }}
+        if: ${{ needs.release-please.outputs.chat_client_ui_types_release_created == 'true' }}
 
       - name: Publish Runtimes to npm
         run: npm run pub --workspace runtimes
-        if: ${{ steps.release.outputs['runtimes--release_created'] }}
+        if: ${{ needs.release-please.outputs.runtimes_release_created == 'true' }}
 
       - name: Publish Types to npm
         run: npm run pub --workspace types
-        if: ${{ steps.release.outputs['types--release_created'] }}
+        if: ${{ needs.release-please.outputs.types_release_created == 'true' }}

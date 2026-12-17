@@ -3,6 +3,7 @@ on:
     pull_request:
         branches: [main]
         types: [opened, reopened, ready_for_review, synchronize]
+permissions: {}
 jobs:
     notify:
         name: Slack notification
@@ -10,7 +11,7 @@ jobs:
         runs-on: [ubuntu-latest]
         steps:
             - name: Post message
-              uses: slackapi/slack-github-action@v1.25.0
+              uses: slackapi/slack-github-action@6c661ce58804a1a20f6dc5fbee7f0381b469e001 # v1.25.0
               env:
                   SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
               with:

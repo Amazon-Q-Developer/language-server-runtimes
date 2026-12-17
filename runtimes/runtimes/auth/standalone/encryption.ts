@@ -1,6 +1,47 @@
 import { Readable } from 'stream'
-import { CompactEncrypt } from 'jose'
-import { GetIamCredentialResult, GetSsoTokenResult } from '../../../protocol'
+import { CompactEncrypt, compactDecrypt, errors } from 'jose'
+import {
+    AwsErrorCodes,
+    AwsResponseError,
+    GetIamCredentialParams,
+    GetIamCredentialResult,
+    GetMfaCodeResult,
+    GetSsoTokenResult,
+    IamCredentials,
+    ListProfilesResult,
+    Profile,
+    UpdateProfileParams,
+} from '../../../protocol'
+import { Logging } from '../../../server-interface/logging'
+
+// Every profile setting, classified as a secret, which crosses the client boundary encrypted, or as a plain value. The
+// type makes a setting added to Profile['settings'] a compile error until it is classified here.
+const PROFILE_SETTING_KINDS: Record<keyof NonNullable<Profile['settings']>, 'secret' | 'plain'> = {
+    region: 'plain',
+    sso_session: 'plain',
+    aws_access_key_id: 'secret',
+    aws_secret_access_key: 'secret',
+    aws_session_token: 'secret',
+    role_arn: 'plain',
+    role_session_name: 'plain',
+    credential_process: 'plain',
+    credential_source: 'plain',
+    source_profile: 'plain',
+    mfa_serial: 'plain',
+    external_id: 'plain',
+    credential_cache: 'plain',
+    credential_cache_location: 'plain',
+}
+
+// Profile settings that hold IAM credentials, matched case-insensitively
+const SECRET_PROFILE_SETTINGS: readonly string[] = Object.entries(PROFILE_SETTING_KINDS)
+    .filter(([, kind]) => kind === 'secret')
+    .map(([name]) => name)
+
+// IAM credentials that a client can send in getIamCredential options
+const SECRET_CREDENTIAL_OVERRIDE_FIELDS = ['accessKeyId', 'secretAccessKey', 'sessionToken'] as const
+
+type WarnLogger = Pick<Logging, 'warn'>
 
 export function shouldWaitForEncryptionKey(): boolean {
     return process.argv.some(arg => arg === '--set-credentials-encryption-key')
@@ -139,6 +180,211 @@ export async function encryptIamResultWithKey(
         request.updateCredentialsParams.encrypted = true
     }
     return request
+}
+
+/**
+ * Decrypt a JWE made by encryptObjectWithKey. Only the session algorithms are accepted.
+ */
+export async function decryptObjectWithKey(jwe: string, key: string): Promise<unknown> {
+    const { plaintext } = await compactDecrypt(jwe, Buffer.from(key, 'base64'), {
+        keyManagementAlgorithms: ['dir'],
+        contentEncryptionAlgorithms: ['A256GCM'],
+    })
+    return JSON.parse(new TextDecoder().decode(plaintext))
+}
+
+// null, undefined and '' carry no secret (updateProfile uses them to delete a setting)
+function isUnset(value: unknown): value is null | undefined | '' {
+    return value === undefined || value === null || value === ''
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+    if (typeof value !== 'object' || value === null) {
+        return false
+    }
+    const prototype = Object.getPrototypeOf(value)
+    return prototype === Object.prototype || prototype === null
+}
+
+export function encryptionRequiredError(message: string): AwsResponseError {
+    return new AwsResponseError(message, { awsErrorCode: AwsErrorCodes.E_ENCRYPTION_REQUIRED })
+}
+
+// Names of the settings that hold IAM credentials and have a value
+function secretSettingNames(settings: Record<string, unknown>): string[] {
+    return Object.keys(settings).filter(
+        name => SECRET_PROFILE_SETTINGS.includes(name.toLowerCase()) && !isUnset(settings[name])
+    )
+}
+
+/**
+ * Decrypt a secret string sent by the client, which must be a JWE of the string made with the session key
+ */
+async function decryptSecretWithKey(
+    value: unknown,
+    key: string,
+    description: string,
+    logging: WarnLogger | undefined
+): Promise<string> {
+    if (typeof value !== 'string' || !isMessageJWEEncrypted(value, 'dir', 'A256GCM')) {
+        throw encryptionRequiredError(`${description} must be encrypted`)
+    }
+
+    let decrypted: unknown
+    let cause: string | undefined
+    try {
+        decrypted = await decryptObjectWithKey(value, key)
+        if (typeof decrypted !== 'string') {
+            cause = 'payload is not a string'
+        }
+    } catch (error) {
+        // A jose error can quote the JWE header, which anyone can write, and a JSON error can quote the decrypted
+        // value, so only a code is logged
+        cause =
+            error instanceof errors.JOSEError
+                ? error.code
+                : error instanceof SyntaxError
+                  ? 'payload is not JSON'
+                  : 'unknown error'
+    }
+
+    if (cause !== undefined) {
+        try {
+            logging?.warn(`Runtime: ${description} could not be decrypted (${cause})`)
+        } catch {
+            // Logging must not change the error.
+        }
+        throw encryptionRequiredError(`${description} could not be decrypted`)
+    }
+    return decrypted as string
+}
+
+/**
+ * Encrypts the IAM credentials in the profile settings of the result with the provided key.
+ * Throws E_ENCRYPTION_REQUIRED if the profiles or their settings have a shape that it cannot encrypt.
+ */
+export async function encryptListProfilesResultWithKey(
+    result: ListProfilesResult,
+    key: string
+): Promise<ListProfilesResult> {
+    if (result.profiles === undefined || result.profiles === null) {
+        return result
+    }
+    if (!Array.isArray(result.profiles)) {
+        throw encryptionRequiredError('Profiles must be an array')
+    }
+
+    const profiles = await Promise.all(
+        result.profiles.map(async profile => {
+            if (!isPlainObject(profile)) {
+                throw encryptionRequiredError('Profile must be an object')
+            }
+            const settings: unknown = profile.settings
+            if (settings === undefined || settings === null) {
+                return profile
+            }
+            if (!isPlainObject(settings)) {
+                throw encryptionRequiredError('Profile settings must be an object')
+            }
+
+            const names = secretSettingNames(settings)
+            if (names.length === 0) {
+                return profile
+            }
+            const encryptedSettings = { ...settings }
+            for (const name of names) {
+                encryptedSettings[name] = await encryptObjectWithKey(settings[name] as Object, key)
+            }
+            return { ...profile, settings: encryptedSettings as Profile['settings'] }
+        })
+    )
+    return { ...result, profiles }
+}
+
+/**
+ * Decrypts the IAM credentials in the profile settings of the params with the provided key.
+ * Throws E_ENCRYPTION_REQUIRED if one of them is not a JWE of a string made with the key, or if the settings are not
+ * a plain object. Logs the cause, never the value, when one cannot be decrypted.
+ */
+export async function decryptUpdateProfileParamsWithKey(
+    params: UpdateProfileParams,
+    key: string,
+    logging?: WarnLogger
+): Promise<UpdateProfileParams> {
+    const settings: unknown = params?.profile?.settings
+    if (settings === undefined || settings === null) {
+        return params
+    }
+    if (!isPlainObject(settings)) {
+        throw encryptionRequiredError('Profile settings must be an object')
+    }
+
+    const names = secretSettingNames(settings)
+    if (names.length === 0) {
+        return params
+    }
+    const decryptedSettings = { ...settings }
+    for (const name of names) {
+        decryptedSettings[name] = await decryptSecretWithKey(settings[name], key, `Profile setting ${name}`, logging)
+    }
+    return { ...params, profile: { ...params.profile, settings: decryptedSettings as Profile['settings'] } }
+}
+
+/**
+ * Decrypts the IAM credentials in the credential override of the params with the provided key.
+ * Throws E_ENCRYPTION_REQUIRED if one of them is not a JWE of a string made with the key, or if the options or the
+ * credential override are not a plain object. Logs the cause, never the value, when one cannot be decrypted.
+ */
+export async function decryptGetIamCredentialParamsWithKey(
+    params: GetIamCredentialParams,
+    key: string,
+    logging?: WarnLogger
+): Promise<GetIamCredentialParams> {
+    const options: unknown = params?.options
+    if (options === undefined || options === null) {
+        return params
+    }
+    if (!isPlainObject(options)) {
+        throw encryptionRequiredError('Options must be an object')
+    }
+    const override = options.credentialOverride
+    if (override === undefined || override === null) {
+        return params
+    }
+    if (!isPlainObject(override)) {
+        throw encryptionRequiredError('Credential override must be an object')
+    }
+    if (SECRET_CREDENTIAL_OVERRIDE_FIELDS.every(name => isUnset(override[name]))) {
+        return params
+    }
+
+    const decryptedOverride = { ...override }
+    for (const name of SECRET_CREDENTIAL_OVERRIDE_FIELDS) {
+        const value = override[name]
+        if (!isUnset(value)) {
+            decryptedOverride[name] = await decryptSecretWithKey(value, key, `Credential override ${name}`, logging)
+        }
+    }
+    return { ...params, options: { ...params.options, credentialOverride: decryptedOverride as IamCredentials } }
+}
+
+/**
+ * Decrypts the MFA code in the result with the provided key.
+ * Throws E_ENCRYPTION_REQUIRED if the code is not a JWE of a string made with the key, or if the result is not a plain
+ * object. Logs the cause, never the value, when the code cannot be decrypted.
+ */
+export async function decryptMfaCodeResultWithKey(
+    result: GetMfaCodeResult,
+    key: string,
+    logging?: WarnLogger
+): Promise<GetMfaCodeResult> {
+    if (!isPlainObject(result)) {
+        throw encryptionRequiredError('MFA code result must be an object')
+    }
+    if (isUnset(result.code)) {
+        return result
+    }
+    return { ...result, code: await decryptSecretWithKey(result.code, key, 'MFA code', logging) }
 }
 
 /**

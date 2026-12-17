@@ -310,28 +310,58 @@ describe('standalone', () => {
             })
 
             describe('fs.getTempDirPath', () => {
-                it('should use /tmp path when on Darwin', () => {
-                    // Only run this test on Darwin
-                    if (os.type() !== 'Darwin') {
-                        return // Skip on non-Darwin
-                    }
+                const previousTmpDir = process.env.TMPDIR
+                let tempRoot: string
 
-                    const result = features.workspace.fs.getTempDirPath()
-                    const expected = path.join('/tmp', 'aws-language-servers')
-
-                    assert.strictEqual(result, expected)
+                beforeEach(async () => {
+                    tempRoot = await fsPromises.realpath(
+                        await fsPromises.mkdtemp(path.join(os.tmpdir(), 'standalone-temp-'))
+                    )
+                    // os.tmpdir() reads TMPDIR on every call outside Windows
+                    process.env.TMPDIR = tempRoot
                 })
 
-                it('should use os.tmpdir() path when on non-Darwin systems', () => {
-                    // Only run this test on non-Darwin
-                    if (os.type() === 'Darwin') {
-                        return // Skip on Darwin
-                    }
+                afterEach(async () => {
+                    if (previousTmpDir === undefined) delete process.env.TMPDIR
+                    else process.env.TMPDIR = previousTmpDir
+                    await fsPromises.rm(tempRoot, { recursive: true, force: true })
+                })
+
+                it('should keep the per-user aws-language-servers temp folder on Windows', () => {
+                    sinon.stub(process, 'platform').value('win32')
 
                     const result = features.workspace.fs.getTempDirPath()
-                    const expected = path.join(os.tmpdir(), 'aws-language-servers')
 
-                    assert.strictEqual(result, expected)
+                    assert.strictEqual(result, path.join(os.tmpdir(), 'aws-language-servers'))
+                })
+
+                for (const platform of ['darwin', 'linux']) {
+                    it(`should return a private per-user directory under os.tmpdir() on ${platform}`, async function () {
+                        if (process.platform === 'win32') this.skip()
+                        sinon.stub(process, 'platform').value(platform)
+
+                        const result = features.workspace.fs.getTempDirPath()
+
+                        assert.strictEqual(result, path.join(tempRoot, `aws-language-servers-${process.geteuid!()}`))
+                        const stats = await fsPromises.lstat(result)
+                        assert.ok(stats.isDirectory())
+                        assert.strictEqual(stats.uid, process.geteuid!())
+                        assert.strictEqual(stats.mode & 0o777, 0o700)
+                    })
+                }
+
+                it('should log a refused directory through the runtime logger', async function () {
+                    if (process.platform === 'win32') this.skip()
+                    const userDir = path.join(tempRoot, `aws-language-servers-${process.geteuid!()}`)
+                    await fsPromises.symlink(tempRoot, userDir)
+
+                    const result = features.workspace.fs.getTempDirPath()
+
+                    assert.notStrictEqual(result, userDir)
+                    sinon.assert.calledWithMatch(
+                        stubConnection.console.warn as sinon.SinonStub,
+                        sinon.match(`${userDir} is not safe to use (a symbolic link)`)
+                    )
                 })
             })
 
@@ -374,6 +404,99 @@ describe('standalone', () => {
                     const result = features.workspace.getWorkspaceFolder(fileUri)
 
                     assert.strictEqual(result, workspaceFolders[3])
+                })
+
+                describe('containment', () => {
+                    const workspaceFolder = { name: 'workspace', uri: 'file:///sample/workspace' }
+
+                    beforeEach(() => {
+                        // @ts-ignore
+                        lspRouterStub.getAllWorkspaceFolders = sinon.stub().returns([workspaceFolder])
+                    })
+
+                    it('should match the folder itself and paths inside it', () => {
+                        for (const uri of [
+                            'file:///sample/workspace',
+                            'file:///sample/workspace/',
+                            'file:///sample/workspace/src/file.ts',
+                            'file:///sample/workspace/src%2Ffile.ts',
+                            'file:///sample/workspace/src/../file.ts',
+                        ]) {
+                            assert.strictEqual(features.workspace.getWorkspaceFolder(uri), workspaceFolder, uri)
+                        }
+                    })
+
+                    it('should match paths inside a folder uri that ends with a slash', () => {
+                        const folder = { name: 'workspace', uri: 'file:///sample/workspace/' }
+                        // @ts-ignore
+                        lspRouterStub.getAllWorkspaceFolders = sinon.stub().returns([folder])
+
+                        assert.strictEqual(
+                            features.workspace.getWorkspaceFolder('file:///sample/workspace/a.ts'),
+                            folder
+                        )
+                        assert.strictEqual(
+                            features.workspace.getWorkspaceFolder('file:///sample/workspace2/a.ts'),
+                            undefined
+                        )
+                    })
+
+                    it('should not match a sibling folder whose name starts with the folder name', () => {
+                        for (const uri of [
+                            'file:///sample/workspace2/file.ts',
+                            'file:///sample/workspace-secrets/key.pem',
+                        ]) {
+                            assert.strictEqual(features.workspace.getWorkspaceFolder(uri), undefined, uri)
+                        }
+                    })
+
+                    it('should not match paths that leave the folder through encoded dot segments or separators', () => {
+                        for (const uri of [
+                            'file:///sample/workspace/../secret',
+                            'file:///sample/workspace/%2e%2e%2f%2e%2e%2fsecret',
+                            'file:///sample/workspace/..%2Fsecret',
+                            'file:///sample/workspace/src/%2E%2E%2F%2E%2E%2Fsecret',
+                        ]) {
+                            assert.strictEqual(features.workspace.getWorkspaceFolder(uri), undefined, uri)
+                        }
+                    })
+
+                    it('should decode malformed percent-encoding the way vscode-uri does', () => {
+                        assert.strictEqual(
+                            features.workspace.getWorkspaceFolder('file:///sample/workspace/%E0%A4%A'),
+                            workspaceFolder
+                        )
+                        assert.strictEqual(
+                            features.workspace.getWorkspaceFolder(
+                                'file:///sample/workspace/%E0%2f%2e%2e%2f%2e%2e%2fsecret'
+                            ),
+                            undefined
+                        )
+                    })
+
+                    it('should not return a folder for a plain file path', () => {
+                        let result
+                        try {
+                            result = features.workspace.getWorkspaceFolder('/sample/workspace/file.ts')
+                        } catch {}
+                        assert.strictEqual(result, undefined)
+                    })
+
+                    it('should treat backslashes as separators on Windows', () => {
+                        sinon.stub(process, 'platform').value('win32')
+                        const folder = { name: 'workspace', uri: 'file:///c%3A/sample/workspace' }
+                        // @ts-ignore
+                        lspRouterStub.getAllWorkspaceFolders = sinon.stub().returns([folder])
+
+                        assert.strictEqual(
+                            features.workspace.getWorkspaceFolder('file:///c:/sample/workspace/src%5Cfile.ts'),
+                            folder
+                        )
+                        assert.strictEqual(
+                            features.workspace.getWorkspaceFolder('file:///c%3A/sample/workspace/..%5C..%5Csecret'),
+                            undefined
+                        )
+                    })
                 })
             })
 

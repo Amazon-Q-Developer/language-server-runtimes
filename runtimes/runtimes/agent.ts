@@ -15,15 +15,19 @@ type Tool<T, R> = {
     name: string
     description: string
     inputSchema: ObjectSchema
+    classification?: ToolClassification
     validate: (input: T, token?: CancellationToken) => boolean | ValidateFunction<unknown>['errors']
     invoke: (input: T, token?: CancellationToken, updates?: WritableStream) => Promise<R>
 }
 
+const isBuiltIn = (classification?: ToolClassification) =>
+    classification === ToolClassification.BuiltIn || classification === ToolClassification.BuiltInCanWrite
+
 export const newAgent = (): Agent => {
-    const tools: Record<string, Tool<any, any>> = {}
+    // No prototype, so every tool name, including `__proto__` and `constructor`, is an own key
+    // and a lookup only finds tools that were added
+    const tools: Record<string, Tool<any, any>> = Object.create(null)
     const ajv = new Ajv({ strictSchema: false })
-    const builtInToolNames: string[] = []
-    const builtInWriteToolNames: string[] = []
 
     return {
         addTool: <T extends InferSchema<S['inputSchema']>, S extends ToolSpec>(
@@ -31,28 +35,30 @@ export const newAgent = (): Agent => {
             handler: (input: T, token?: CancellationToken) => Promise<any>,
             toolClassification?: ToolClassification
         ) => {
-            const validator = ajv.compile(spec.inputSchema)
+            // Read each field once, so the name that is checked is the name that is stored and the schema
+            // that is compiled is the schema that is listed
+            const name = String(spec.name)
+            const description = spec.description
+            const inputSchema = spec.inputSchema
+            const validator = ajv.compile(inputSchema)
             const tool = {
                 validate: (input: InferSchema<S['inputSchema']>) => {
                     const isValid = validator(input)
                     return validator.errors ?? isValid
                 },
                 invoke: handler,
-                name: spec.name,
-                description: spec.description,
-                inputSchema: spec.inputSchema,
+                name,
+                description,
+                inputSchema,
+                classification: toolClassification,
             }
 
-            tools[spec.name] = tool
-            if (
-                toolClassification === ToolClassification.BuiltIn ||
-                toolClassification === ToolClassification.BuiltInCanWrite
-            ) {
-                builtInToolNames.push(spec.name)
-                if (toolClassification === ToolClassification.BuiltInCanWrite) {
-                    builtInWriteToolNames.push(spec.name)
-                }
+            // Only another built-in tool can replace a built-in tool. Checked last, so no caller code
+            // (a getter on the spec or its schema) runs between the check and the assignment
+            if (isBuiltIn(tools[name]?.classification) && !isBuiltIn(toolClassification)) {
+                throw new Error('Cannot replace a built-in tool with a tool that is not built-in')
             }
+            tools[name] = tool
         },
 
         runTool: async (toolName: string, input: any, token?: CancellationToken, updates?: WritableStream) => {
@@ -113,12 +119,17 @@ export const newAgent = (): Agent => {
             delete tools[name]
         },
 
+        // Derived from the registered tools, so the lists always describe the tool that runTool runs
         getBuiltInToolNames: () => {
-            return builtInToolNames
+            return Object.values(tools)
+                .filter(tool => isBuiltIn(tool.classification))
+                .map(tool => tool.name)
         },
 
         getBuiltInWriteToolNames: () => {
-            return builtInWriteToolNames
+            return Object.values(tools)
+                .filter(tool => tool.classification === ToolClassification.BuiltInCanWrite)
+                .map(tool => tool.name)
         },
     }
 }

@@ -12,3 +12,13 @@ updates:
       ignore:
           - dependency-name: 'jose'
             versions: ['>=6.0.0']
+    - package-ecosystem: 'github-actions'
+      directory: '/'
+      schedule:
+          interval: 'weekly'
+      commit-message:
+          prefix: 'chore'
+      ignore:
+          # Its only workflow is disabled, so CI would not catch breaking input changes in a major update.
+          - dependency-name: 'slackapi/slack-github-action'
+            update-types: ['version-update:semver-major']
