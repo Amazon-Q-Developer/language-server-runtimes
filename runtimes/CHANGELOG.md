@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.3.23](https://github.com/Amazon-Q-Developer/language-server-runtimes/compare/language-server-runtimes/v0.3.22...language-server-runtimes/v0.3.23) (2026-12-17)
+
+
+### Bug Fixes
+
+* **runtimes:** extend encryption to identity management requests ([689124b](https://github.com/Amazon-Q-Developer/language-server-runtimes/commit/689124bdd78da8371b41467138b4f9951b3aeaae))
+* **runtimes:** harden agent tool registration ([689124b](https://github.com/Amazon-Q-Developer/language-server-runtimes/commit/689124bdd78da8371b41467138b4f9951b3aeaae))
+* **runtimes:** harden proxy URL handling in telemetry and logs ([689124b](https://github.com/Amazon-Q-Developer/language-server-runtimes/commit/689124bdd78da8371b41467138b4f9951b3aeaae))
+* **runtimes:** harden system proxy detection ([689124b](https://github.com/Amazon-Q-Developer/language-server-runtimes/commit/689124bdd78da8371b41467138b4f9951b3aeaae))
+* **runtimes:** harden workspace folder matching ([689124b](https://github.com/Amazon-Q-Developer/language-server-runtimes/commit/689124bdd78da8371b41467138b4f9951b3aeaae))
+* **runtimes:** tighten credential update handling ([689124b](https://github.com/Amazon-Q-Developer/language-server-runtimes/commit/689124bdd78da8371b41467138b4f9951b3aeaae))
+* **runtimes:** use a per-user temp directory outside Windows ([689124b](https://github.com/Amazon-Q-Developer/language-server-runtimes/commit/689124bdd78da8371b41467138b4f9951b3aeaae))
+
 ## [0.3.22](https://github.com/Amazon-Q-Developer/language-server-runtimes/compare/language-server-runtimes/v0.3.21...language-server-runtimes/v0.3.22) (2026-10-13)
 
 
